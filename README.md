@@ -306,23 +306,29 @@ Reloading plugins stops the running server and starts it again with the reloaded
 
 ---
 
-## AI Skill (SKILL.md) — optional
+## AI Skill (SKILL.md)
 
-This repo ships a [`skills/moleditpy-mcp/SKILL.md`](skills/moleditpy-mcp/SKILL.md) that teaches AI agents *how* to use these tools well: always taking coordinates from the live molecule (never retyping them), checkpointing the undo stack after edits, configuring the file sandbox before writing, ready-made recipes for QM input generation and plugin authoring, and discovering/suggesting installable plugins.
+The plugin ships a [`mcp_server/skills/moleditpy-mcp/SKILL.md`](mcp_server/skills/moleditpy-mcp/SKILL.md) that teaches AI agents *how* to use these tools well: always taking coordinates from the live molecule (never retyping them), checkpointing the undo stack after edits, configuring the file sandbox before writing, ready-made recipes for QM input generation and plugin authoring, and discovering/suggesting installable plugins.
 
-To install it for **Claude Code**, copy the skill directory into a skills directory:
+### Served over MCP (Claude Code 2.1.331 or later)
+
+The server also serves the skill through the MCP [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview) (`skills/list`, `skills/get`, `resources/read`, advertised in `server/discover`). A client that supports it picks the skill up from the running plugin, so it always matches the installed version; nothing needs copying. In Claude Code it appears as `<server name>:moleditpy-mcp`, e.g. `moleditpy:moleditpy-mcp`. The extension is a 2026-07-28 feature, so leave **Protocol** on `auto` or `modern`.
+
+### Copying the file (other clients)
+
+Clients without the extension (Cursor, Codex, older Claude Code, ...) still need a copy. Copy the skill directory into a skills directory, and copy it again after updating the plugin:
 
 ```bash
 # Personal (all projects)
 mkdir -p ~/.claude/skills
-cp -r skills/moleditpy-mcp ~/.claude/skills/
+cp -r mcp_server/skills/moleditpy-mcp ~/.claude/skills/
 
 # Or per-project
 mkdir -p .claude/skills
-cp -r skills/moleditpy-mcp .claude/skills/
+cp -r mcp_server/skills/moleditpy-mcp .claude/skills/
 ```
 
-Claude loads it automatically whenever a task involves the MoleditPy MCP tools. Other agent frameworks that support Anthropic-style skills (a `SKILL.md` with YAML frontmatter) can consume the same file.
+The file is also inside the installed plugin folder (`~/.moleditpy/plugins/mcp_server/skills/moleditpy-mcp/`). Claude loads it automatically whenever a task involves the MoleditPy MCP tools. Other agent frameworks that support Anthropic-style skills (a `SKILL.md` with YAML frontmatter) can consume the same file.
 
 ---
 

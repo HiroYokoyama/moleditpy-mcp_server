@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import fnmatch
+import hashlib
 import json
 import logging
 import math
@@ -3526,12 +3527,301 @@ def build_discover_result(
     """Build the 2026-07-28 ``server/discover`` result."""
     return {
         "supportedVersions": supported_versions(mode),
-        "capabilities": {"tools": {}},
+        "capabilities": server_capabilities(),
         "instructions": _SERVER_INSTRUCTIONS,
         "ttlMs": _DISCOVER_TTL_MS,
         "cacheScope": "private",
         "_meta": {_META_SERVER_INFO: {"name": server_name, "version": server_version}},
     }
+
+
+# ---------------------------------------------------------------------------
+# Skills extension (io.modelcontextprotocol/skills, 2026-07-28)
+# ---------------------------------------------------------------------------
+# The plugin ships its agent skills in ``mcp_server/skills/<name>/``. Serving
+# them over MCP means a client always gets the skill that matches the running
+# plugin, instead of a copy made at some earlier version.
+
+_SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
+_SKILLS_DIR = Path(__file__).resolve().parent / "skills"
+_SKILL_SCHEME = "skill://"
+_SKILLS_TTL_MS = 300_000  # skills only change when the plugin is updated
+_ERR_INVALID_PARAMS = -32602
+#: The extension's per-skill limits (servers SHOULD NOT exceed them).
+_SKILL_MAX_FILES = 512
+_SKILL_MAX_BYTES = 16 * 1024 * 1024
+_SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_MIME_BY_SUFFIX = {
+    ".md": "text/markdown",
+    ".txt": "text/plain",
+    ".py": "text/x-python",
+    ".json": "application/json",
+    ".yaml": "application/yaml",
+    ".yml": "application/yaml",
+}
+
+
+class SkillError(Exception):
+    """A skills/* or resources/* request names something not served here."""
+
+
+def _yaml_scalar(raw: str) -> Any:
+    """Decode the plain or quoted scalars the SKILL.md frontmatter uses."""
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return json.loads(value)
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    if " #" in value:
+        value = value.split(" #", 1)[0].rstrip()
+    lowered = value.lower()
+    if lowered in ("true", "false"):
+        return lowered == "true"
+    if lowered in ("", "~", "null"):
+        return None
+    if re.fullmatch(r"-?\d+", value):
+        return int(value)
+    return value
+
+
+def _yaml_block(lines: list[str], style: str) -> str:
+    """Join a ``|`` / ``>`` block scalar the way YAML does (clip/strip chomping)."""
+    indents = [len(line) - len(line.lstrip(" ")) for line in lines if line.strip()]
+    cut = min(indents) if indents else 0
+    body = [line[cut:] if line.strip() else "" for line in lines]
+    while body and not body[-1]:
+        body.pop()
+    if style.startswith("|"):
+        text = "\n".join(body)
+    else:
+        text = ""
+        for index, line in enumerate(body):
+            if index == 0:
+                text = line
+            elif not line:
+                text += "\n"
+            elif not body[index - 1]:
+                text += line
+            else:
+                text += " " + line
+    if style.endswith("-"):
+        return text
+    return text + "\n" if text else ""
+
+
+def parse_frontmatter(text: str) -> dict[str, Any]:
+    """
+    Parse the YAML frontmatter at the top of a SKILL.md.
+
+    Only the subset skills use is understood: ``key: scalar``, ``|``/``>``
+    block scalars and one level of nested mapping (``metadata:``). PyYAML is
+    not a MoleditPy dependency, so it cannot be relied on here.
+    """
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise SkillError("SKILL.md must begin with YAML frontmatter ('---').")
+    try:
+        end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    except StopIteration as exc:
+        raise SkillError("SKILL.md frontmatter is not closed with '---'.") from exc
+    block = lines[1:end]
+
+    def parse_mapping(start: int, indent: int) -> tuple[dict[str, Any], int]:
+        result: dict[str, Any] = {}
+        i = start
+        while i < len(block):
+            line = block[i]
+            if not line.strip() or line.lstrip().startswith("#"):
+                i += 1
+                continue
+            current = len(line) - len(line.lstrip(" "))
+            if current < indent:
+                break
+            if current > indent or ":" not in line:
+                raise SkillError(f"Unsupported frontmatter line: {line.strip()!r}")
+            key, _, rest = line.strip().partition(":")
+            key = str(_yaml_scalar(key))
+            rest = rest.strip()
+            i += 1
+            if rest[:1] in ("|", ">"):
+                chunk = []
+                while i < len(block) and (
+                    not block[i].strip()
+                    or len(block[i]) - len(block[i].lstrip(" ")) > current
+                ):
+                    chunk.append(block[i])
+                    i += 1
+                result[key] = _yaml_block(chunk, rest)
+            elif rest:
+                result[key] = _yaml_scalar(rest)
+            else:
+                nxt = i
+                while nxt < len(block) and not block[nxt].strip():
+                    nxt += 1
+                child = (
+                    len(block[nxt]) - len(block[nxt].lstrip(" "))
+                    if nxt < len(block)
+                    else 0
+                )
+                if child > current:
+                    result[key], i = parse_mapping(nxt, child)
+                else:
+                    result[key] = None
+        return result, i
+
+    frontmatter, _ = parse_mapping(0, 0)
+    return frontmatter
+
+
+def _skill_mime(path: Path) -> str:
+    return _MIME_BY_SUFFIX.get(path.suffix.lower(), "text/plain")
+
+
+def _scan_skill(skill_dir: Path) -> dict[str, Any] | None:
+    """Build the skills/list entry for one skill directory, or None to skip it."""
+    skill_md = skill_dir / "SKILL.md"
+    if skill_dir.is_symlink() or not skill_md.is_file() or skill_md.is_symlink():
+        return None
+    name = skill_dir.name
+    try:
+        frontmatter = parse_frontmatter(skill_md.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, SkillError) as exc:
+        logger.warning("Skipping skill %s: %s", name, exc)
+        return None
+    if (
+        frontmatter.get("name") != name
+        or not _SKILL_NAME_RE.match(name)
+        or not isinstance(frontmatter.get("description"), str)
+    ):
+        logger.warning("Skipping skill %s: frontmatter name/description invalid", name)
+        return None
+
+    files: dict[str, Path] = {}
+    manifest: list[dict[str, Any]] = []
+    total = 0
+    for path in sorted(skill_dir.rglob("*")):
+        rel_parts = path.relative_to(skill_dir).parts
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or any(part.startswith(".") or part == "__pycache__" for part in rel_parts)
+        ):
+            continue
+        data = path.read_bytes()
+        uri = f"{_SKILL_SCHEME}{name}/{'/'.join(rel_parts)}"
+        files[uri] = path
+        manifest.append(
+            {
+                "uri": uri,
+                "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+                "size": len(data),
+            }
+        )
+        total += len(data)
+    if len(manifest) > _SKILL_MAX_FILES or total > _SKILL_MAX_BYTES:
+        logger.warning("Skipping skill %s: over the extension's size limits", name)
+        return None
+    skill_uri = f"{_SKILL_SCHEME}{name}/SKILL.md"
+    return {
+        "entry": {"uri": skill_uri, "frontmatter": frontmatter, "resources": manifest},
+        "files": files,
+    }
+
+
+def load_skills(skills_dir: Path | None = None) -> dict[str, dict[str, Any]]:
+    """
+    Scan the shipped skills, keyed by SKILL.md URI.
+
+    Read on every request rather than cached: the files are small, and the
+    manifest a client verifies must describe the bytes actually served.
+    """
+    root = _SKILLS_DIR if skills_dir is None else skills_dir
+    skills: dict[str, dict[str, Any]] = {}
+    if not root.is_dir():
+        return skills
+    for skill_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+        skill = _scan_skill(skill_dir)
+        if skill is not None:
+            skills[skill["entry"]["uri"]] = skill
+    return skills
+
+
+def _uri_param(params: dict[str, Any]) -> str:
+    uri = params.get("uri")
+    if not isinstance(uri, str) or not uri:
+        raise SkillError("'uri' must be a non-empty string.")
+    return uri
+
+
+def skills_list_result(skills_dir: Path | None = None) -> dict[str, Any]:
+    """``skills/list``: every served skill in one page."""
+    return {
+        "skills": [s["entry"] for s in load_skills(skills_dir).values()],
+        "ttlMs": _SKILLS_TTL_MS,
+        "cacheScope": "public",
+    }
+
+
+def skills_get_result(
+    params: dict[str, Any], skills_dir: Path | None = None
+) -> dict[str, Any]:
+    """``skills/get``: one skill by its SKILL.md URI."""
+    uri = _uri_param(params)
+    skill = load_skills(skills_dir).get(uri)
+    if skill is None:
+        raise SkillError(f"No skill is served at {uri}")
+    return {"skill": skill["entry"], "ttlMs": _SKILLS_TTL_MS, "cacheScope": "public"}
+
+
+def resources_list_result(skills_dir: Path | None = None) -> dict[str, Any]:
+    """``resources/list``: the SKILL.md of each served skill."""
+    resources = []
+    for uri, skill in load_skills(skills_dir).items():
+        frontmatter = skill["entry"]["frontmatter"]
+        resources.append(
+            {
+                "uri": uri,
+                "name": frontmatter["name"],
+                "description": frontmatter["description"],
+                "mimeType": "text/markdown",
+            }
+        )
+    return {"resources": resources, "ttlMs": _SKILLS_TTL_MS, "cacheScope": "public"}
+
+
+def resources_read_result(
+    params: dict[str, Any], skills_dir: Path | None = None
+) -> dict[str, Any]:
+    """
+    ``resources/read`` for a skill file.
+
+    Only URIs in a skill's manifest are readable, looked up exactly, so a
+    crafted URI (``..``, absolute paths, other schemes) never reaches the
+    filesystem.
+    """
+    uri = _uri_param(params)
+    for skill in load_skills(skills_dir).values():
+        path = skill["files"].get(uri)
+        if path is None:
+            continue
+        data = path.read_bytes()
+        content: dict[str, Any] = {"uri": uri, "mimeType": _skill_mime(path)}
+        try:
+            content["text"] = data.decode("utf-8")
+        except UnicodeDecodeError:
+            content["mimeType"] = "application/octet-stream"
+            content["blob"] = base64.b64encode(data).decode("ascii")
+        return {"contents": [content], "ttlMs": _SKILLS_TTL_MS, "cacheScope": "public"}
+    raise SkillError(f"No resource is served at {uri}")
+
+
+def server_capabilities() -> dict[str, Any]:
+    """Capabilities for ``server/discover``; the skills extension needs resources."""
+    capabilities: dict[str, Any] = {"tools": {}}
+    if load_skills():
+        capabilities["resources"] = {}
+        capabilities["extensions"] = {_SKILLS_EXTENSION: {}}
+    return capabilities
 
 
 def negotiate_legacy_version(requested: Any) -> str:
@@ -3825,6 +4115,14 @@ class _MCPHandler(BaseHTTPRequestHandler):
 
         try:
             result = self._handle_method(method, params, modern)
+        except SkillError as exc:
+            self._send_error(
+                msg_id,
+                {"code": _ERR_INVALID_PARAMS, "message": str(exc)},
+                status=200,
+                modern=modern,
+            )
+            return
         except _MethodNotFound:
             self._send_error(
                 msg_id,
@@ -3887,6 +4185,19 @@ class _MCPHandler(BaseHTTPRequestHandler):
             if self._cfg("bridge") is None:
                 return _tool_err("Bridge not initialized.")
             return dispatch_tool(self._cfg("bridge"), tool_name, arguments)
+        # Skills extension. Advertised only in server/discover (it is a
+        # 2026-07-28 extension), but answered in both eras: the methods are
+        # read-only and serve files that ship with the plugin.
+        if method == "skills/list":
+            return skills_list_result()
+        if method == "skills/get":
+            return skills_get_result(params)
+        if method == "resources/list":
+            return resources_list_result()
+        if method == "resources/templates/list":
+            return {"resourceTemplates": []}
+        if method == "resources/read":
+            return resources_read_result(params)
         raise _MethodNotFound(method)
 
     # ------------------------------------------------------------------
