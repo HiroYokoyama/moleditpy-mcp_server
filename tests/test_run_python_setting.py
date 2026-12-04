@@ -331,3 +331,14 @@ def test_another_json_file_in_the_same_folder_is_still_writable(
     )
     assert result.get("isError") is not True
     assert (tmp_path / "mcp_server" / "other.json").read_text(encoding="utf-8") == "{}"
+
+
+def test_the_instructions_put_the_undo_checkpoint_after_the_edit(srv):
+    # push_undo_checkpoint records the current state, so it belongs after an
+    # edit; the instructions once said "before", contradicting the tool's own
+    # description and SKILL.md.
+    text = srv._SERVER_INSTRUCTIONS
+    assert "Before a destructive edit" not in text
+    assert "After you change the molecule with run_python" in text
+    tool = next(t for t in srv._TOOLS if t["name"] == "push_undo_checkpoint")
+    assert "AFTER" in tool["description"]
