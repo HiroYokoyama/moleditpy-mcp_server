@@ -60,8 +60,9 @@ and follow-up coordinate reads work without an extra conversion step.
    `trigger_3d_conversion` first — coordinate tools error without a 3D
    conformer.
 3. **Checkpoint AFTER edits.** Call `push_undo_checkpoint` after you
-   finish modifying the molecule (`apply_reaction_smarts`, `run_python`
-   mutations, ...) so the change lands in the undo history — the system
+   finish modifying the molecule with `run_python` (the dedicated edit
+   tools, `apply_reaction_smarts` included, push their own checkpoint)
+   so the change lands in the undo history — the system
    snapshots the current state and only records it if it differs from
    the previous checkpoint. Calling it before the edit does nothing.
 4. **Loading replaces by default.** `load_molecule_from_smiles`,
