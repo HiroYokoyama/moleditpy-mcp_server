@@ -252,7 +252,11 @@ class TestProtocolEras:
         client.connect()
         summary = client.summary()
         assert summary["era"] == "modern"
-        assert summary["capabilities"] == {"tools": {}}
+        assert summary["capabilities"] == {
+            "tools": {},
+            "resources": {},
+            "extensions": {"io.modelcontextprotocol/skills": {}},
+        }
 
     def test_invalid_protocol_mode_falls_back_to_auto(self) -> None:
         assert self._client("auto", protocol="bogus").protocol == "auto"

@@ -248,7 +248,11 @@ def test_validate_modern_request_allows_header_only_version(srv):
 def test_build_discover_result_shape(srv):
     result = srv.build_discover_result("auto", "Srv", "9.9")
     assert result["supportedVersions"][0] == MODERN
-    assert result["capabilities"] == {"tools": {}}
+    assert result["capabilities"] == {
+        "tools": {},
+        "resources": {},
+        "extensions": {"io.modelcontextprotocol/skills": {}},
+    }
     assert result["cacheScope"] == "private"
     assert result["ttlMs"] > 0
     assert result["_meta"]["io.modelcontextprotocol/serverInfo"] == {

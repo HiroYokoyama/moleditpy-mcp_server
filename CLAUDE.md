@@ -73,6 +73,19 @@ HTTP 400/404 for `-32020` / `-32022` / `-32601`. Per-connection config lives
 on the `HTTPServer` instance (`mcp_*` attributes), not on `_MCPHandler`, so
 multiple servers can run in one process.
 
+## Skills Extension
+
+`mcp_server/skills/<name>/` ships inside the plugin (the only folder installed
+and zipped) and is served through `io.modelcontextprotocol/skills`:
+`skills/list`, `skills/get`, `resources/list`, `resources/read`. The extension
+and `resources: {}` are declared only in `server/discover` (never in
+`initialize`) and only when a valid skill exists. Manifests (`digest`
+`sha256:<hex>`, `size`) are rescanned on every request so they always describe
+the bytes served; `resources/read` looks URIs up in that manifest exactly, so
+no path is ever built from a client URI. Unknown URIs give -32602. The
+frontmatter is parsed by a small YAML-subset parser (`parse_frontmatter`;
+PyYAML is not a MoleditPy dependency) that tests compare against PyYAML.
+
 ## Request Guards
 
 `do_POST`/`do_OPTIONS` refuse (403) a non-loopback `Origin` and a `Host` that
