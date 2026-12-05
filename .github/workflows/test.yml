@@ -59,7 +59,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install system dependencies
-        run: sudo apt-get install -y libegl1 libgl1
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1
 
       - name: Install dependencies
         shell: bash
