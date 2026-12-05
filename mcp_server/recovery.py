@@ -64,10 +64,15 @@ def recovery_dir(mw: Any = None) -> Path:
 
     Beside the host's plugin folder (``~/.moleditpy/mcp_recovery``), not in
     this package, so reinstalling the plugin keeps it.
+    MOLEDITPY_MCP_RECOVERY_DIR overrides it (the tests use a temp folder).
     """
+    override = os.environ.get("MOLEDITPY_MCP_RECOVERY_DIR")
+    if override:
+        return Path(override)
     plugin_dir = getattr(getattr(mw, "plugin_manager", None), "plugin_dir", None)
-    base = Path(plugin_dir).parent if plugin_dir else Path.home() / ".moleditpy"
-    return base / "mcp_recovery"
+    if isinstance(plugin_dir, (str, os.PathLike)) and str(plugin_dir):
+        return Path(plugin_dir).parent / "mcp_recovery"
+    return Path.home() / ".moleditpy" / "mcp_recovery"
 
 
 def snapshot_path(mw: Any = None) -> Path:
@@ -323,6 +328,22 @@ def launch_command() -> list[str]:
     return [sys.executable, "-m", "moleditpy"]
 
 
+def _single_shot(ms: int, fn: Any) -> None:
+    from PySide6.QtCore import QTimer  # pylint: disable=import-outside-toplevel
+
+    QTimer.singleShot(ms, fn)
+
+
+def _quit_app() -> None:
+    from PySide6.QtWidgets import (  # pylint: disable=import-outside-toplevel
+        QApplication,
+    )
+
+    app = QApplication.instance()
+    if app is not None:
+        app.quit()
+
+
 def _spawn(cmd: list[str]) -> None:
     """Start *cmd* detached, so it outlives this process."""
     kwargs: dict[str, Any] = {
@@ -370,9 +391,7 @@ def schedule_restart(
             f"Writing {restart_file} failed ({exc}). Nothing was changed."
         ) from exc
 
-    from PySide6.QtCore import QTimer  # pylint: disable=import-outside-toplevel
-
-    QTimer.singleShot(
+    _single_shot(
         RESTART_DELAY_MS,
         lambda: _restart_now(mw, restart_file, snap["unsaved"], plugin),
     )
@@ -399,13 +418,7 @@ def _restart_now(mw: Any, restart_file: Path, unsaved: bool, plugin: Any) -> Non
         if plugin is not None and hasattr(plugin, "stop"):
             plugin.stop()
         _spawn(launch_command())
-        from PySide6.QtWidgets import (  # pylint: disable=import-outside-toplevel
-            QApplication,
-        )
-
-        app = QApplication.instance()
-        if app is not None:
-            app.quit()
+        _quit_app()
     except Exception:  # pylint: disable=broad-except
         # Runs from a timer: nothing above would see the error.
         logger.exception("MCP recovery: restarting MoleditPy failed")

@@ -370,8 +370,8 @@ _TOOLS: list[dict[str, Any]] = [
             "embedded as an atom map number, plus an index legend. "
             "IMPORTANT: map number = atom_index + 1 (RDKit reserves map 0 for "
             "'unmapped'), so an atom shown as [c:5] has atom_index 4. "
-            "Call this BEFORE apply_reaction_smarts, set_cpk_color_override, "
-            "or set_bond_color_override to find out which atom_index refers "
+            "Call this BEFORE apply_reaction_smarts or set_color_override "
+            "to find out which atom_index refers "
             "to which atom."
         ),
         "inputSchema": {"type": "object", "properties": {}},
@@ -1005,13 +1005,15 @@ _TOOLS: list[dict[str, Any]] = [
     {
         "name": "get_app_info",
         "description": (
-            "Get information about the running MoleditPy application "
-            "and this MCP server plugin, including how many 'Internal C++ "
-            "object already deleted' errors it has raised since it started "
-            "or was last reset (a sign of stale internal state; see "
-            "reset_document), the dialogs open in the app (title, kind, whether "
-            "modal or an error dialog, message text; see close_dialogs), and "
-            "where the recovery snapshot is kept."
+            "Start here: the state of MoleditPy in one call. Reports the app "
+            "and plugin versions; the document (file, unsaved changes, 2D or "
+            "3D view); the plugin directory; the file I/O sandbox (base "
+            "directory, allowed extensions, read-only folders); the dialogs "
+            "open in the app (a modal one blocks other tools; see "
+            "close_dialogs); how many 'Internal C++ object already deleted' "
+            "errors the app has raised since it started or was last reset (a "
+            "sign of stale internal state; see reset_document); and where the "
+            "recovery snapshot is kept."
         ),
         "inputSchema": {"type": "object", "properties": {}},
     },
@@ -2963,7 +2965,7 @@ def dispatch_tool(
             if data.get("overlay"):
                 lines.append(
                     "Overlay drawn: stick style, carbons colored per structure "
-                    "(clear_overlay removes it and restores the view)."
+                    "(compare_structures with clear_overlay=true removes it and restores the view)."
                 )
             return _tool_ok("\n".join(lines))
 
@@ -3166,7 +3168,7 @@ def dispatch_tool(
             bridge.call("highlight_atoms", {"atom_colors": atom_colors})
             return _tool_ok(
                 f"CPK color override set for {len(atom_colors)} atom(s); "
-                "persists across redraws until reset_cpk_color_override."
+                "persists across redraws until set_color_override with reset."
             )
 
         if name == "reset_cpk_color_override":
@@ -3190,6 +3192,29 @@ def dispatch_tool(
                 f"Version: {info['version']}\n"
                 f"MCP Plugin: {info['mcp_plugin_version']}"
             )
+            doc = info.get("document") or {}
+            if doc:
+                text += (
+                    f"\nDocument: {doc.get('file_path') or '(not saved to a file)'}"
+                    + ("; unsaved changes" if doc.get("unsaved") else "")
+                    + (f"; view {doc['view'].upper()}" if doc.get("view") else "")
+                )
+            try:
+                text += (
+                    f"\nPlugin directory: {bridge.call('get_plugin_dir')['plugin_dir']}"
+                )
+            except Exception:  # pylint: disable=broad-except
+                text += "\nPlugin directory: (unavailable)"
+            try:
+                cfg = bridge.call("get_file_io_config")
+                roots = ", ".join(cfg.get("read_roots", [])) or "(none)"
+                text += (
+                    f"\nFile I/O base directory: {cfg.get('base_dir') or '(not configured)'}"
+                    f"\nFile I/O extensions: {', '.join(cfg.get('allowed_extensions', [])) or '(none)'}"
+                    f"\nRead-only folders: {roots}"
+                )
+            except Exception:  # pylint: disable=broad-except
+                text += f"\nFile I/O: (unavailable)"
             stale = info.get("stale_qt_errors") or {}
             count = stale.get("count", 0)
             text += f"\nStale Qt object errors since start/reset: {count}"
@@ -3330,7 +3355,7 @@ def dispatch_tool(
                 f"{data['mapped_smiles']}\n\n"
                 f"Atom legend:\n{legend}\n\n"
                 "Use the 0-based atom_index values with apply_reaction_smarts, "
-                "set_cpk_color_override, and get_atom_properties."
+                "set_color_override, and get_atom_properties."
             )
 
         if name == "apply_reaction_smarts":
@@ -3403,7 +3428,7 @@ def dispatch_tool(
             )
             return _tool_ok(
                 f"Bond color override set for {data['bonds_colored']} bond(s); "
-                "persists across redraws until reset_cpk_color_override."
+                "persists across redraws until set_color_override with reset."
             )
 
         # ------------------------------------------------------------------
@@ -3520,7 +3545,7 @@ def dispatch_tool(
                 "The Plugin Installer plugin is not installed in this MoleditPy. "
                 "Manual install: download the plugin from the Plugin Explorer at "
                 "https://hiroyokoyama.github.io/moleditpy-plugins/explorer/ and "
-                "place it in the MoleditPy plugin directory (see get_plugin_dir), "
+                "place it in the MoleditPy plugin directory (see get_app_info), "
                 "then call reload_plugins."
             )
 

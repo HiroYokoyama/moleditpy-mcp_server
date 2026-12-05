@@ -227,6 +227,12 @@ _RESUME_TIMEOUT_S = 30.0
 _RESUME_POLL_MS = 500
 
 
+def _single_shot(ms: int, fn: Any) -> None:
+    from PySide6.QtCore import QTimer  # pylint: disable=import-outside-toplevel
+
+    QTimer.singleShot(ms, fn)
+
+
 def _start_when_port_free(plugin: MCPServerPlugin, deadline: float) -> None:
     """Start the server once the previous process has released its port."""
     from .server import is_port_serving  # pylint: disable=import-outside-toplevel
@@ -240,9 +246,7 @@ def _start_when_port_free(plugin: MCPServerPlugin, deadline: float) -> None:
             f"MCP Server not resumed: port {port} is still in use.", 8000
         )
         return
-    from PySide6.QtCore import QTimer  # pylint: disable=import-outside-toplevel
-
-    QTimer.singleShot(_RESUME_POLL_MS, lambda: _start_when_port_free(plugin, deadline))
+    _single_shot(_RESUME_POLL_MS, lambda: _start_when_port_free(plugin, deadline))
 
 
 def _finish_restart(plugin: MCPServerPlugin, record: dict[str, Any]) -> None:
@@ -295,10 +299,8 @@ def initialize(context: Any) -> None:
             logger.exception("MCP restart: reading the pending restart failed")
     if record is not None:
         plugin = _plugin
-        from PySide6.QtCore import QTimer  # pylint: disable=import-outside-toplevel
-
         # After the main window has finished its own startup.
-        QTimer.singleShot(1000, lambda: _finish_restart(plugin, record))
+        _single_shot(1000, lambda: _finish_restart(plugin, record))
         return
 
     if was_running or _plugin.context.get_setting("auto_start", False):

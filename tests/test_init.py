@@ -501,3 +501,100 @@ def test_bridge_uses_the_same_local_settings_as_the_plugin(pkg, ctx):
         assert plugin.context.get_setting("file_io_base_dir") == "/data/example"
         ctx.set_setting.assert_not_called()
         plugin.stop()
+
+
+# ---------------------------------------------------------------------------
+# Restart: the new process restores the snapshot and resumes the server
+# ---------------------------------------------------------------------------
+
+
+def _write_restart_record(folder, **extra):
+    import json
+    import time
+
+    record = {"snapshot": str(folder / "s.pmeprj"), "created": time.time(), **extra}
+    (folder / "restart.json").write_text(json.dumps(record))
+    return record
+
+
+def test_fresh_process_with_pending_restart_defers_to_restore(
+    pkg, ctx, monkeypatch, _recovery_dir_in_tmp
+):
+    _registry_backed(ctx)
+    _settings(ctx, auto_start=True, port=0)
+    _write_restart_record(_recovery_dir_in_tmp, resume_server=True)
+    timers = []
+    with _mock_server_modules():
+        monkeypatch.setattr(pkg, "_single_shot", lambda ms, fn: timers.append(fn))
+        pkg.initialize(ctx)
+        # Not started yet: the old process may still hold the port.
+        assert not pkg._plugin.is_running
+        assert len(timers) == 1
+        assert not (_recovery_dir_in_tmp / "restart.json").exists()
+
+
+def test_plugin_reload_ignores_a_restart_record(pkg, ctx, _recovery_dir_in_tmp):
+    _registry_backed(ctx)
+    _settings(ctx, auto_start=False, port=0)
+    with _mock_server_modules():
+        pkg.initialize(ctx)  # the first load in this process
+        _write_restart_record(_recovery_dir_in_tmp, resume_server=True)
+        pkg.initialize(ctx)  # a reload: the record is not for it
+    assert (_recovery_dir_in_tmp / "restart.json").exists()
+
+
+def test_finish_restart_restores_and_resumes(pkg, ctx, monkeypatch):
+    from mcp_server import recovery
+
+    _settings(ctx, auto_start=False, port=0)
+    applied = []
+    monkeypatch.setattr(
+        recovery,
+        "apply_pending_restart",
+        lambda c, r: applied.append(r) or {"verified": True},
+    )
+    with _mock_server_modules():
+        plugin = pkg.MCPServerPlugin(ctx)
+        pkg._finish_restart(plugin, {"snapshot": "s", "resume_server": True})
+        assert applied == [{"snapshot": "s", "resume_server": True}]
+        assert plugin.is_running
+        plugin.stop()
+
+
+def test_finish_restart_survives_a_failed_restore(pkg, ctx, monkeypatch):
+    from mcp_server import recovery
+
+    _settings(ctx, auto_start=False, port=0)
+
+    def broken(c, r):
+        raise recovery.RecoveryError("unreadable")
+
+    monkeypatch.setattr(recovery, "apply_pending_restart", broken)
+    with _mock_server_modules():
+        plugin = pkg.MCPServerPlugin(ctx)
+        pkg._finish_restart(plugin, {"snapshot": "s", "resume_server": True})
+        assert plugin.is_running
+        plugin.stop()
+    message = ctx.show_status_message.call_args_list[0].args[0]
+    assert "File > Open Project" in message
+
+
+def test_resume_waits_for_the_port_then_gives_up(pkg, ctx, monkeypatch):
+    _settings(ctx, port=0)
+    timers = []
+    with _mock_server_modules():
+        sys.modules["mcp_server.server"].is_port_serving.return_value = True
+        monkeypatch.setattr(pkg, "_single_shot", lambda ms, fn: timers.append(fn))
+        plugin = pkg.MCPServerPlugin(ctx)
+        import time
+
+        pkg._start_when_port_free(plugin, time.monotonic() + 60)
+        assert len(timers) == 1 and not plugin.is_running
+        sys.modules["mcp_server.server"].is_port_serving.return_value = False
+        timers[0]()
+        assert plugin.is_running
+        plugin.stop()
+        sys.modules["mcp_server.server"].is_port_serving.return_value = True
+        pkg._start_when_port_free(plugin, time.monotonic() - 1)
+        assert not plugin.is_running
+    assert "still in use" in ctx.show_status_message.call_args.args[0]

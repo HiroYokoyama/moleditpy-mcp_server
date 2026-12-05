@@ -2733,6 +2733,21 @@ def _get_app_info(ctx: Any) -> dict[str, Any]:
         "stale_qt_errors": _recovery().stale_status(),
         "recovery_snapshot": str(_recovery().snapshot_path(mw)),
         "dialogs": _recovery().list_dialogs(ctx)["dialogs"],
+        "document": _document_state(mw),
+    }
+
+
+def _document_state(mw: Any) -> dict[str, Any]:
+    """File, unsaved flag and view (2D editor or 3D viewer) of the document."""
+    path = getattr(getattr(mw, "init_manager", None), "current_file_path", None)
+    unsaved = getattr(getattr(mw, "state_manager", None), "has_unsaved_changes", None)
+    editable = getattr(getattr(mw, "ui_manager", None), "is_2d_editable", None)
+    return {
+        "file_path": path if isinstance(path, str) and path else None,
+        "unsaved": unsaved if isinstance(unsaved, bool) else None,
+        "view": None
+        if not isinstance(editable, bool)
+        else ("2d" if editable else "3d"),
     }
 
 
