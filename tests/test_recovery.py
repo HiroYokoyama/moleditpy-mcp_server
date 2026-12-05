@@ -381,3 +381,15 @@ def test_close_dialogs_reports_one_that_stays(rec, monkeypatch):
     result = rec.close_dialogs(make_ctx(None))
     assert result["closed"] == []
     assert [d["title"] for d in result["still_open"]] == ["Busy"]
+
+
+def test_check_tolerates_single_precision_and_binary_copies(rec):
+    a = {"3d": {"atoms": [{"z": 0.117}], "mol_binary_base64": "AAA"}, "n": 3}
+    b = {
+        "3d": {"atoms": [{"z": 0.11699999868869781}], "mol_binary_base64": "BBB"},
+        "n": 3,
+    }
+    assert rec._same(a, b)
+    assert not rec._same(a, {**b, "n": 4})
+    assert not rec._same({"z": 0.117}, {"z": 0.118})
+    assert not rec._same({"flag": True}, {"flag": 1})

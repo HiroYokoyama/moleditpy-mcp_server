@@ -49,7 +49,7 @@ Example prompt: *"Generate an ORCA input for B3LYP/def2-TZVP geometry optimizati
 The AI can read the MoleditPy source and write new plugins for you:
 
 1. `get_plugin_dev_manual` — fetch the full Plugin Development Manual V4 from the web
-2. `list_app_source_tree` — get a file map of the installed moleditpy package
+2. `find_files` / `grep_files` with `root: app_source` — locate files and definitions in the installed moleditpy package
 3. `get_app_source` — read any source file (e.g. `plugins/plugin_interface.py`) to understand the exact API
 4. `write_text_file` (pointed at the plugin directory) — write the plugin code
 5. `reload_plugins` — activate the new plugin without restarting MoleditPy
@@ -357,29 +357,24 @@ The file is also inside the installed plugin folder (`~/.moleditpy/plugins/mcp_s
 | `set_3d_style` | Switch the 3D style: `ball_and_stick`, `cpk`, `wireframe`, `stick` |
 | `edit_bonds` | Add and/or remove bonds by atom index pairs (`add`, `remove`, `bond_type`), as the Bond Editor plugin does: 3D coordinates kept, one undo step; an edit that breaks valence rules (an atom above its usual valence) is kept unsanitized and reported |
 | `measure_geometry` | Distances (2 atoms), angles (3) and dihedrals (4) by 0-based index, several per call |
-| `compare_structures` | RMSD against another structure with the same atom order (`xyz_text` or sandbox `path`, `frame`), Kabsch-aligned; `heavy_atoms_only`; `overlay` switches to the stick style and draws both, told apart by carbon color (`current_color`, `overlay_color`; other elements keep CPK colors) |
-| `clear_overlay` | Remove the overlay drawn by `compare_structures` and restore the 3D style and atom colors it changed |
+| `compare_structures` | RMSD against another structure with the same atom order (`xyz_text` or sandbox `path`, `frame`), Kabsch-aligned; `heavy_atoms_only`; `overlay` switches to the stick style and draws both, told apart by carbon color (`current_color`, `overlay_color`; other elements keep CPK colors); `clear_overlay: true` removes it and restores the style and colors |
 | `get_molecule_descriptors` | RDKit's standard descriptor set in one call: canonical SMILES, formula, MW, exact mass, LogP, TPSA, formal charge, HBD/HBA, rotatable bonds, ring and atom/bond counts |
-| `add_hydrogens` | Add explicit hydrogens (RDKit `AddHs`); 3D coordinates are generated for them when the molecule already has a conformer |
-| `remove_hydrogens` | Strip explicit hydrogens back to implicit (RDKit `RemoveHs`) |
+| `hydrogens` | `action: add` adds explicit hydrogens (RDKit `AddHs`; 3D coordinates are generated for them when the molecule already has a conformer); `action: remove` strips them back to implicit (RDKit `RemoveHs`) |
 | `optimize_geometry` | Minimize the **existing** 3D conformer with MMFF94 or UFF — refines coordinates rather than generating them (`force_field`, `max_iters`) |
 | `set_atom_charge` | Set one atom's formal charge by index; re-sanitized, and rejected if the result is not a valid structure |
 | `delete_atoms` | Delete atoms by index (highest first, so the caller's other indices stay valid); re-sanitized |
 | `substructure_search` | Every SMARTS match in the molecule, as atom-index tuples (`unique_matches` to keep or collapse symmetry-equivalent hits) |
 | `compute_partial_charges` | Gasteiger partial charges per atom, computed on a private copy so the canvas is untouched (optional `atom_indices` filter) |
-| `set_cpk_color_override` | Override atom CPK colors in the 3D viewer (hex per atom index); applied with a single redraw and persists across redraws (formerly `highlight_atoms`, still accepted) |
-| `reset_cpk_color_override` | Clear atom/bond color overrides (`scope`: atoms / bonds / all) and restore default colors |
-| `set_bond_color_override` | Override bond colors in the 3D viewer by bond index or `"atom1-atom2"` pairs; persists across redraws (formerly `highlight_bonds`, still accepted) |
+| `set_color_override` | Color atoms (`atom_colors`) and bonds (`bond_colors` by index, `atom_pair_colors` by `"i-j"`) in the 3D viewer; persists across redraws. `reset` (atoms / bonds / all) clears overrides first, in the same call |
 | `push_undo_checkpoint` | Push the current state onto MoleditPy's undo stack |
-| `enter_3d_mode` | Switch the UI to 3D viewer mode |
-| `exit_3d_mode` | Switch the UI back to 2D editing mode |
-| `fit_2d_view` | Fit all visible items in the 2D editor canvas into the viewport |
-| `reset_3d_camera` | Reset and re-center the 3D camera |
-| `refresh_3d_view` | Force a redraw of the 3D scene |
+| `set_view_mode` | Switch the UI between 2D editing (`2d`) and the 3D viewer (`3d`) |
 | `check_chemistry` | Trigger MoleditPy's valence-violation validation pass |
-| `refresh_ui` | Sync info panel, undo/redo state, and title bar |
+| `refresh_view` | Redraw the 3D scene and sync the info panel, undo/redo state and title bar; `fit_2d` and `reset_3d_camera` options |
 | `clear_canvas` | Clear the 2D editor (undo-safe) |
-| `get_app_info` | MoleditPy version and MCP plugin version |
+| `get_app_info` | One call for the app's state: versions, the document (file, unsaved changes, 2D/3D view), plugin directory, file I/O sandbox, open dialogs, the count of "C++ object already deleted" errors, and the recovery snapshot path |
+| `close_dialogs` | Close open dialogs by rejecting them (Cancel/No, never an acceptance): modal and error dialogs by default, modeless windows with `include_modeless`, `title` filter |
+| `reset_document` | Snapshot the document as a project, clear it and load it back (file path and unsaved flag kept) — clears stale internal state such as repeated "already deleted" errors; the undo history restarts |
+| `restart_app` | Snapshot the document, close MoleditPy and start a new process that restores it and this server; the snapshot stays in `~/.moleditpy/mcp_recovery/` for a manual open if the app hangs |
 | `run_python` | Execute arbitrary Python on the Qt main thread with `ctx` access — see below |
 
 ### Plugin authoring tools
@@ -387,11 +382,9 @@ The file is also inside the installed plugin folder (`~/.moleditpy/plugins/mcp_s
 | Tool | Description |
 |------|-------------|
 | `get_plugin_dev_manual` | Fetch the Plugin Development Manual V4 from the web |
-| `list_app_source_tree` | Recursive file tree of the installed moleditpy package (with sizes) |
 | `get_app_source` | Read a source file (optionally a `start_line`–`end_line` slice) or list a directory within the package |
 | `grep_files` | Regex search across the app source, the plugin directory, or the file sandbox — returns `path:line: text`, with `glob`, `ignore_case`, `fixed_string`, and `context` options |
 | `find_files` | List files matching a name glob in any of those trees |
-| `get_plugin_dir` | Return the absolute path to the plugin directory |
 | `reload_plugins` | Re-scan and reload all plugins (activates freshly written plugins) |
 | `list_available_plugins` | Fetch the official plugin registry and list installable plugins (optional `search` filter) |
 | `open_plugin_installer` | Open the in-app Plugin Installer window to install a suggested plugin; if the installer plugin is absent, directs the user to the [Plugin Explorer](https://hiroyokoyama.github.io/moleditpy-plugins/explorer/) for a manual download |
@@ -405,7 +398,6 @@ The file is also inside the installed plugin folder (`~/.moleditpy/plugins/mcp_s
 | `read_text_file` | Read a file's UTF-8 text content (≤ 4 MB); optional `start_line` / `end_line` slice. Relative to the base directory, or an absolute path inside a read-only folder |
 | `list_directory` | List files and subdirectories with sizes (base directory or a read-only folder) |
 | `delete_file` | Delete a file; requires explicit `confirm=true` |
-| `get_file_io_config` | Show current base directory, allowed extension list and read-only folders |
 | `set_file_io_config` | Set the sandbox directory and/or update the extension allowlist — **the user approves every change in a MoleditPy dialog** |
 | `request_read_folder` | Ask for **read-only** access to a folder outside the base directory; MoleditPy shows a Yes/No dialog and only a Yes adds it |
 
@@ -467,8 +459,8 @@ The LLM will:
 
 The LLM will:
 1. Call `get_plugin_dev_manual` to read the full API.
-2. Call `list_app_source_tree` to map the source, then `get_app_source "plugins/plugin_interface.py"` for the exact contract.
-3. Call `get_plugin_dir` to find the plugin directory.
+2. Call `find_files` with `root: app_source` to map the source, then `get_app_source "plugins/plugin_interface.py"` for the exact contract.
+3. Call `get_app_info` to find the plugin directory.
 4. Call `set_file_io_config` to point the sandbox at the plugin directory.
 5. Call `write_text_file` with `path="smiles_copy/__init__.py"` and the generated plugin code.
 6. Call `reload_plugins` to activate it — the new menu item appears immediately.

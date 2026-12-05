@@ -6,9 +6,11 @@ description: >
   molecules loaded in MoleditPy: querying structure (SMILES, formula, atoms,
   bonds, 3D coordinates), loading/editing molecules, 3D visualization and
   highlighting, generating quantum-chemistry input files (ORCA, Gaussian,
-  GAMESS, NWChem, xTB, ...), sandboxed file I/O, or writing MoleditPy plugins.
+  GAMESS, NWChem, xTB, ...), sandboxed file I/O, writing MoleditPy plugins,
+  or recovering MoleditPy when dialogs block it or errors repeat.
   Triggers: "current molecule", "in MoleditPy", "generate an input file",
-  "xyz coordinates", "highlight atoms", "write a plugin".
+  "xyz coordinates", "highlight atoms", "write a plugin", "dialog keeps
+  popping up", "already deleted", "restart MoleditPy".
 ---
 
 # Driving MoleditPy via MCP
@@ -55,7 +57,10 @@ and follow-up coordinate reads work without an extra conversion step.
    from the live molecule. Compose the rest of the file with its
    `header`/`footer` arguments. Only use `write_text_file` for files
    that contain no molecular coordinates.
-2. **Check state before acting.** `get_current_molecule` tells you if a
+2. **Check state before acting.** Start a session with `get_app_info`:
+   one call reports the document (file, unsaved changes, 2D/3D view),
+   the file I/O sandbox, the plugin folder, any open dialogs and the
+   stale-object error count. `get_current_molecule` tells you if a
    molecule is loaded and whether 3D coordinates exist. If not,
    `trigger_3d_conversion` first — coordinate tools error without a 3D
    conformer.
@@ -88,17 +93,18 @@ and follow-up coordinate reads work without an extra conversion step.
 
 | Goal | Tools |
 |---|---|
-| Inspect state | `get_current_molecule`, `get_molecule_xyz`, `get_atom_properties`, `get_bond_info`, `get_selected_atoms`, `get_mapped_smiles`, `get_app_info`, `get_molecule_descriptors` (MW / LogP / TPSA / HBD / HBA / rings in one call), `substructure_search` (SMARTS → atom indices), `compute_partial_charges` (Gasteiger) |
+| Inspect state | `get_app_info` (start here), `get_current_molecule`, `get_molecule_xyz`, `get_atom_properties`, `get_bond_info`, `get_selected_atoms`, `get_mapped_smiles`, `get_app_info`, `get_molecule_descriptors` (MW / LogP / TPSA / HBD / HBA / rings in one call), `substructure_search` (SMARTS → atom indices), `compute_partial_charges` (Gasteiger) |
 | See it | `get_molecule_image` — returns a real PNG of the 2D canvas or 3D viewer. Use it to *check* a structure, a highlight or a reaction result yourself instead of asking the user what they see. `atom_labels=true` overlays atom indices. |
 | Figures | `set_3d_style` (`stick` shows partial bonds and overlays best), `set_3d_camera` (`direction` = the side you look from, or `direction_atoms` [i, j] / `plane_atoms` / `focal_atoms`; `view_up`, `zoom`, `parallel_projection`) then `save_molecule_image` (PNG into the sandbox; `background`: `white` or `transparent`). `get_3d_camera` records a view to reuse. Contacts that distance-based bonding misses (long, partial or forming bonds): `edit_bonds`. |
-| Measure / compare | `measure_geometry` (distance / angle / dihedral by index), `compare_structures` (RMSD + optional `overlay`: stick style, carbons colored per structure; then `clear_overlay` restores the view) |
-| Edit with RDKit | `add_hydrogens` / `remove_hydrogens`, `set_atom_charge` (index from `get_mapped_smiles`), `delete_atoms`, `optimize_geometry` (MMFF/UFF, refines an **existing** conformer — `trigger_3d_conversion` generates one). Each pushes its own undo checkpoint. Prefer these over hand-written `run_python`. |
+| Measure / compare | `measure_geometry` (distance / angle / dihedral by index), `compare_structures` (RMSD + optional `overlay`: stick style, carbons colored per structure; then `compare_structures` with `clear_overlay: true` restores the view) |
+| Edit with RDKit | `hydrogens` (`action`: `add` / `remove`), `set_atom_charge` (index from `get_mapped_smiles`), `delete_atoms`, `optimize_geometry` (MMFF/UFF, refines an **existing** conformer — `trigger_3d_conversion` generates one). Each pushes its own undo checkpoint. Prefer these over hand-written `run_python`. |
 | Load molecules | `load_molecule_by_name` (PubChem), `load_molecule_from_smiles`, `load_from_mol_block`, `show_xyz_in_viewer` / `load_xyz_file` (pass `charge` for ions or `skip_chemistry` — never leave the app's charge dialog to the user; `frame` for trajectories), `clear_canvas` |
 | Edit | `edit_bonds` (add/remove bonds by atom index, coordinates kept, one undo step), `apply_reaction_smarts` (SMARTS transforms), `run_python` (arbitrary RDKit / PluginContext code), `push_undo_checkpoint`, `check_chemistry` |
-| 3D view | `trigger_3d_conversion`, `enter_3d_mode` / `exit_3d_mode`, `set_cpk_color_override` (persists across redraws), `set_bond_color_override` (by bond index or `"i-j"` atom pairs), `reset_cpk_color_override`, `reset_3d_camera`, `refresh_3d_view`, `fit_2d_view`, `refresh_ui` |
-| Files (sandboxed) | `write_file_with_xyz_block` (**preferred for inputs**), `write_text_file`, `read_text_file` (`start_line`/`end_line`), `list_directory`, `delete_file`, `get_file_io_config`, `set_file_io_config` (user approves), `request_read_folder` (read-only access, user approves) |
+| 3D view | `trigger_3d_conversion`, `set_view_mode` (`2d` / `3d`), `set_color_override` (`atom_colors`, `atom_pair_colors` `"i-j"`, `bond_colors`; `reset` first in the same call; persists across redraws), `refresh_view` (redraw + sync UI; `fit_2d`, `reset_3d_camera` options) |
+| Files (sandboxed) | `write_file_with_xyz_block` (**preferred for inputs**), `write_text_file`, `read_text_file` (`start_line`/`end_line`), `list_directory`, `delete_file`, `set_file_io_config` (user approves; current setup is in `get_app_info`), `request_read_folder` (read-only access, user approves) |
 | Search | `grep_files` (regex over `app_source` / `plugins` / `files`), `find_files` (name glob over the same roots) |
-| Plugin authoring | `get_plugin_dev_manual`, `list_app_source_tree`, `get_app_source`, `get_plugin_dir`, `reload_plugins` |
+| Plugin authoring | `get_plugin_dev_manual`, `find_files` / `grep_files` (`root: app_source`), `get_app_source`, `reload_plugins`; the plugin folder is in `get_app_info` |
+| Recovery | `close_dialogs` (rejects, never accepts), `reset_document`, `restart_app` — see Troubleshooting |
 | Plugin discovery | `list_available_plugins` (official registry, optional `search`), `open_plugin_installer` |
 
 When the user needs functionality MoleditPy lacks (an input generator,
@@ -113,7 +119,7 @@ https://hiroyokoyama.github.io/moleditpy-plugins/explorer/
 
 1. `get_current_molecule` — confirm loaded; note formula for sanity.
 2. If no 3D coords: `trigger_3d_conversion`.
-3. `get_file_io_config` — if no base dir, ask the user, then
+3. `get_app_info` — if the file I/O base directory is not configured, ask the user, then
    `set_file_io_config`.
 4. `write_file_with_xyz_block` with:
    - `path`: e.g. `"opt/job.inp"` (parents auto-created)
@@ -139,34 +145,39 @@ when the user asked to replace.
    need a method or signal the manual doesn't cover, `grep_files` the
    app source for it (e.g. `pattern: "def add_menu_action"`) instead of
    guessing; `find_files` locates the module first if you don't know it.
-3. `get_plugin_dir`, then point `set_file_io_config` at it and
+3. Take the plugin folder from `get_app_info`, then point `set_file_io_config` at it and
    `write_text_file` the plugin (single `.py` with `initialize(context)`
    and the `PLUGIN_*` constants).
 4. `reload_plugins` to activate without restarting.
 5. If the new/edited plugin does not appear or still runs the old code
    after `reload_plugins`, don't keep re-reloading — see Troubleshooting.
 
-## Troubleshooting: reload didn't work / tools misbehave
+## Troubleshooting: dialogs, stale state, reload problems
 
-`reload_plugins` re-imports plugin modules, but Python module reloading
-has real limits: stale references held by menus/dialogs, module-level
-state, renamed files, or a plugin that errored halfway through
-`initialize()` can all leave the app running old or half-loaded code.
-There is no MCP tool that restarts the app — the fix is manual.
+Pick the lightest fix that matches the symptom, and check the result with
+`get_app_info` / `get_current_molecule` afterwards.
 
-If `reload_plugins` does not activate your changes, a tool starts
-returning errors that make no sense for the current state, or the app
-appears wedged (any suspected bug in MoleditPy or this MCP plugin):
+| Symptom | Fix |
+|---|---|
+| A tool errors that a dialog is open, or `get_app_info` lists a modal dialog | Error dialogs: `close_dialogs` freely. Any other dialog: tell the user what it asks; close it with `close_dialogs` only with their OK (it always answers Cancel/No). |
+| Repeated "Internal C++ object ... already deleted" error dialogs, or `get_app_info` shows a non-zero stale-object count | `reset_document`: snapshot, clear and reload the document, keeping file path and unsaved flag. |
+| The errors come back after `reset_document`, `reload_plugins` left old or half-loaded code, or the app misbehaves for no clear reason | `restart_app`: snapshot, close the app, start a new one that restores the document and this server. |
+| The app is frozen and no tool answers | Ask the user to close MoleditPy. If you have a shell, start `moleditpy <snapshot>` with the recovery snapshot path from an earlier `get_app_info`; otherwise ask the user to open that file. |
 
-1. Tell the user to **restart MoleditPy** (close and reopen the app),
-   then **start the MCP server again** (Plugins → MCP Server; it does
-   not auto-start unless the user enabled auto-start in its settings).
-2. Ask the user to say when it's back up, then re-check with
-   `get_app_info` / `get_current_molecule` before continuing. Note the
-   restart clears the undo history and any unsaved molecule state, so
-   remind the user to save first if their work matters.
-3. If the problem persists after a clean restart, it is a genuine bug —
-   help the user report it instead of retrying the same call
+Rules:
+
+1. **Ask the user before `reset_document` or `restart_app`.** Both clear the
+   undo history; a restart also closes plugin windows and stops running
+   calculations. Neither touches the document if its snapshot cannot be
+   taken.
+2. **Don't retry the failing call first.** A stale-object error does not go
+   away by itself; recover, then retry once.
+3. **After `restart_app`**, the connection drops for a few seconds. Wait,
+   then call `get_current_molecule` to confirm the document came back. If
+   the app refused to close (a running calculation, a plugin's question),
+   it is still running unchanged.
+4. If the problem persists after a restart, it is a genuine bug — help
+   the user report it instead of retrying
    (main app: https://github.com/HiroYokoyama/python_molecular_editor/issues).
 
 ## `run_python` escape hatch
@@ -176,5 +187,7 @@ Runs on the Qt main thread with the PluginContext available as `ctx`
 `result` returns a value (e.g. `result = ctx.current_molecule.GetNumAtoms()`).
 Use it for anything the dedicated tools cannot do (batch atom edits,
 custom descriptors). Keep snippets short; after mutating the molecule
-call `ctx.refresh_ui()` / `ctx.refresh_3d_view()` and then
-`push_undo_checkpoint`.
+call `refresh_view` (or `ctx.refresh_ui()` / `ctx.refresh_3d_view()` in
+the snippet) and then `push_undo_checkpoint`. Never keep or touch the
+editor's Qt graphics items directly — that is how stale-object errors
+start; read and change the molecule through `ctx.current_molecule`.

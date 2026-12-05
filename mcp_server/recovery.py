@@ -213,6 +213,28 @@ def _comparable(data: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in data.items() if k not in ("created", "plugins")}
 
 
+#: Coordinates come back through single precision (as when a saved project is
+#: reopened), so 0.117 returns as 0.11699999868869781.
+_FLOAT_TOLERANCE = 1e-6
+
+#: Binary copies of data that is also compared field by field.
+_SKIPPED_KEYS = frozenset({"mol_binary_base64"})
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Equal, allowing single-precision rounding and skipping binary copies."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return abs(a - b) <= _FLOAT_TOLERANCE * max(1.0, abs(a), abs(b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        keys = (set(a) | set(b)) - _SKIPPED_KEYS
+        return all(_same(a.get(k), b.get(k)) for k in keys)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def restore_document(
     ctx: Any,
     mw: Any,
@@ -259,7 +281,9 @@ def restore_document(
         return {"verified": False, "mismatch": [f"re-serializing failed: {exc}"]}
     before_c, after_c = _comparable(data), _comparable(after)
     mismatch = sorted(
-        k for k in set(before_c) | set(after_c) if before_c.get(k) != after_c.get(k)
+        k
+        for k in set(before_c) | set(after_c)
+        if not _same(before_c.get(k), after_c.get(k))
     )
     return {"verified": not mismatch, "mismatch": mismatch}
 
