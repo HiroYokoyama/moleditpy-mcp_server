@@ -972,7 +972,72 @@ _TOOLS: list[dict[str, Any]] = [
         "name": "get_app_info",
         "description": (
             "Get information about the running MoleditPy application "
-            "and this MCP server plugin."
+            "and this MCP server plugin, including how many 'Internal C++ "
+            "object already deleted' errors it has raised since it started "
+            "or was last reset (a sign of stale internal state; see "
+            "reset_document), the dialogs open in the app (title, kind, whether "
+            "modal or an error dialog, message text; see close_dialogs), and "
+            "where the recovery snapshot is kept."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "close_dialogs",
+        "description": (
+            "Close open MoleditPy dialogs by rejecting them -- the Cancel/No "
+            "answer, never an acceptance, so nothing is saved, approved or "
+            "applied. By default closes modal dialogs and the app's error "
+            "dialogs; analysis and other modeless windows only with "
+            "include_modeless. Error dialogs may be closed freely; for any other "
+            "dialog, the user may be in the middle of it, so ask first."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {
+                    "type": "string",
+                    "description": (
+                        "Only dialogs whose title contains this text "
+                        "(case-insensitive). Default: all eligible dialogs."
+                    ),
+                },
+                "include_modeless": {
+                    "type": "boolean",
+                    "description": (
+                        "Also close modeless windows such as analysis "
+                        "dialogs. Default false."
+                    ),
+                },
+            },
+        },
+    },
+    {
+        "name": "reset_document",
+        "description": (
+            "Rebuild MoleditPy's document from scratch without losing it: save "
+            "it as a project snapshot (2D, 3D, constraints, plugin state), clear "
+            "the document, and load the snapshot back, keeping the file path "
+            "and unsaved flag. Clears stale internal state such as repeated "
+            "'C++ object already deleted' error dialogs. The undo history is "
+            "lost, so ask the user first. Nothing changes if the snapshot "
+            "cannot be taken or a dialog is open. If the errors come back, the "
+            "stale state is in a plugin: use restart_app."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "restart_app",
+        "description": (
+            "Restart MoleditPy itself: save the document as a project snapshot, "
+            "close the app and start a new process that loads the snapshot and "
+            "starts this MCP server again (the connection drops for a few "
+            "seconds). Clears every kind of stale state, plugins included. The "
+            "undo history and open plugin windows are lost and running "
+            "calculations stop, so ask the user first. Returns as soon as the "
+            "restart is scheduled; wait a few seconds, then call "
+            "get_current_molecule to confirm the document is back. If the app "
+            "refuses to close (a running calculation, a question from a "
+            "plugin), it stays as it was."
         ),
         "inputSchema": {"type": "object", "properties": {}},
     },
@@ -1658,6 +1723,9 @@ _DESTRUCTIVE_TOOLS = {
     "load_xyz_file",
     "save_molecule_image",
     "edit_bonds",
+    "reset_document",
+    "restart_app",
+    "close_dialogs",
 }
 
 #: Mutating tools whose repeated call leaves the same state.
@@ -2924,10 +2992,91 @@ def dispatch_tool(
 
         if name == "get_app_info":
             info = bridge.call("get_app_info")
-            return _tool_ok(
+            text = (
                 f"Application: {info['app']}\n"
                 f"Version: {info['version']}\n"
                 f"MCP Plugin: {info['mcp_plugin_version']}"
+            )
+            stale = info.get("stale_qt_errors") or {}
+            count = stale.get("count", 0)
+            text += f"\nStale Qt object errors since start/reset: {count}"
+            if count:
+                text += " (consider reset_document; restart_app if they persist)"
+                for line in stale.get("recent", []):
+                    text += f"\n  {line}"
+            dialogs = info.get("dialogs") or []
+            text += f"\nOpen dialogs: {len(dialogs)}"
+            for d in dialogs:
+                flags = ", ".join(
+                    f
+                    for f, on in (("modal", d["modal"]), ("error", d["error_dialog"]))
+                    if on
+                )
+                text += (
+                    f"\n  - {d['title'] or '(untitled)'} [{d['kind']}"
+                    + (f"; {flags}" if flags else "")
+                    + "]"
+                    + (f": {d['text']}" if d.get("text") else "")
+                )
+            if info.get("recovery_snapshot"):
+                text += f"\nRecovery snapshot: {info['recovery_snapshot']}"
+            return _tool_ok(text)
+
+        if name == "close_dialogs":
+            title = _str_arg(arguments, "title", "")
+            result = bridge.call(
+                "close_dialogs",
+                {
+                    "title": title or None,
+                    "include_modeless": bool(arguments.get("include_modeless", False)),
+                },
+            )
+            closed, left = result["closed"], result["still_open"]
+            if not closed and not left:
+                return _tool_ok("No matching dialog was open.")
+            lines = [f"Closed {len(closed)} dialog(s) (rejected):"]
+            lines += [f"- {d['title'] or '(untitled)'} [{d['kind']}]" for d in closed]
+            if left:
+                lines.append(f"{len(left)} did not close:")
+                lines += [f"- {d['title'] or '(untitled)'} [{d['kind']}]" for d in left]
+            return _tool_ok("\n".join(lines))
+
+        if name == "reset_document":
+            result = bridge.call("reset_document", timeout=120.0)
+            lines = [
+                "Document reset: rebuilt from a project snapshot.",
+                f"Snapshot: {result['snapshot']}",
+            ]
+            if result.get("file_path"):
+                lines.append(f"File: {result['file_path']}")
+            lines.append(f"Unsaved changes kept: {bool(result.get('unsaved'))}")
+            if result.get("verified"):
+                lines.append("Verified: the reloaded document matches the snapshot.")
+            else:
+                lines.append(
+                    "Warning: the reloaded document differs from the snapshot in "
+                    + ", ".join(result.get("mismatch") or ["unknown parts"])
+                    + ". Check it with get_current_molecule."
+                )
+            if result.get("stale_errors_cleared"):
+                lines.append(
+                    f"Cleared {result['stale_errors_cleared']} stale-object error(s)."
+                )
+            if result.get("closed_error_dialogs"):
+                lines.append(
+                    f"Closed {result['closed_error_dialogs']} error dialog(s)."
+                )
+            lines.append("The undo history now starts here.")
+            return _tool_ok("\n".join(lines))
+
+        if name == "restart_app":
+            result = bridge.call("restart_app", timeout=60.0)
+            return _tool_ok(
+                "MoleditPy restart scheduled. The app closes in a moment and a "
+                f"new process opens the snapshot {result['snapshot']}; this MCP "
+                "server comes back once the old process has released its port. "
+                "Wait a few seconds, then call get_current_molecule to confirm. "
+                "If the app refused to close, it is still running unchanged."
             )
 
         if name == "run_python":
