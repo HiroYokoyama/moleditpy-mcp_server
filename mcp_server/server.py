@@ -646,7 +646,8 @@ _TOOLS: list[dict[str, Any]] = [
             "overlay=true switches the viewer to the stick style and draws "
             "the other structure over the molecule; the two are told apart "
             "by carbon color (other elements keep CPK colors). "
-            "clear_overlay removes it and restores style and colors."
+            "Call again with clear_overlay=true to remove it and restore "
+            "the style and colors."
         ),
         "inputSchema": {
             "type": "object",
@@ -678,6 +679,13 @@ _TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "Draw the aligned structure in the 3D viewer.",
                 },
+                "clear_overlay": {
+                    "type": "boolean",
+                    "description": (
+                        "Only remove a previous overlay and restore the 3D "
+                        "style and colors; the other arguments are ignored."
+                    ),
+                },
                 "overlay_color": {
                     "type": "string",
                     "description": "Carbon color of the other structure (default '#ff8c00').",
@@ -688,14 +696,6 @@ _TOOLS: list[dict[str, Any]] = [
                 },
             },
         },
-    },
-    {
-        "name": "clear_overlay",
-        "description": (
-            "Remove the overlay drawn by compare_structures and restore the "
-            "3D style and atom colors it changed."
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
     },
     # ------------------------------------------------------------------
     # Molecule manipulation (direct RDKit access)
@@ -766,34 +766,6 @@ _TOOLS: list[dict[str, Any]] = [
             "call: canonical SMILES, formula, molecular weight, exact mass, "
             "LogP (Crippen), TPSA, formal charge, H-bond donor/acceptor counts, "
             "rotatable bond count, ring counts, and atom/bond counts."
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "add_hydrogens",
-        "description": (
-            "Add explicit hydrogens to the current molecule (RDKit AddHs). "
-            "If 3D coordinates are already present, new H positions are "
-            "generated along with them. An undo checkpoint is pushed."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "explicit_only": {
-                    "type": "boolean",
-                    "description": (
-                        "If true, only add Hs to atoms that already declare "
-                        "explicit Hs, rather than every atom (default false)."
-                    ),
-                },
-            },
-        },
-    },
-    {
-        "name": "remove_hydrogens",
-        "description": (
-            "Strip explicit hydrogens from the current molecule (RDKit RemoveHs), "
-            "leaving them implicit. An undo checkpoint is pushed."
         ),
         "inputSchema": {"type": "object", "properties": {}},
     },
@@ -915,48 +887,6 @@ _TOOLS: list[dict[str, Any]] = [
     # ------------------------------------------------------------------
     # Visual / 3D
     # ------------------------------------------------------------------
-    {
-        "name": "set_cpk_color_override",
-        "description": (
-            "Override the CPK display color of specific atoms in the 3D viewer. "
-            "Useful for visually emphasizing active sites, selected atoms, or "
-            "computed results. Overrides PERSIST across redraws until cleared "
-            "with reset_cpk_color_override. (Formerly named highlight_atoms.)"
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "atom_colors": {
-                    "type": "object",
-                    "description": (
-                        "Mapping of atom index (as string key) to hex color string "
-                        '(e.g. {"0": "#FF0000", "3": "#00FF00"}).'
-                    ),
-                    "additionalProperties": {"type": "string"},
-                }
-            },
-            "required": ["atom_colors"],
-        },
-    },
-    {
-        "name": "reset_cpk_color_override",
-        "description": (
-            "Clear color overrides set via set_cpk_color_override / "
-            "set_bond_color_override and restore default element colors. "
-            "scope: 'atoms', 'bonds', or 'all' (default 'all'). "
-            "Redraws the 3D scene once."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "scope": {
-                    "type": "string",
-                    "enum": ["atoms", "bonds", "all"],
-                    "description": "Which overrides to clear (default 'all').",
-                },
-            },
-        },
-    },
     # ------------------------------------------------------------------
     # Canvas / utility
     # ------------------------------------------------------------------
@@ -967,6 +897,110 @@ _TOOLS: list[dict[str, Any]] = [
             "An undo checkpoint is saved before clearing so the action is reversible."
         ),
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    # ------------------------------------------------------------------
+    # View, color and hydrogen tools (each replaces several older tools)
+    # ------------------------------------------------------------------
+    {
+        "name": "set_view_mode",
+        "description": (
+            "Switch MoleditPy between 2D editing ('2d': drawing canvas and "
+            "editing tools) and the 3D viewer ('3d': maximized 3D scene). "
+            "Switching to '3d' needs 3D coordinates (trigger_3d_conversion)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mode": {"type": "string", "enum": ["2d", "3d"]},
+            },
+            "required": ["mode"],
+        },
+    },
+    {
+        "name": "refresh_view",
+        "description": (
+            "Redraw the 3D scene and sync the info panel, undo/redo buttons "
+            "and title bar -- call after changing the molecule with "
+            "run_python. Optionally fit the 2D canvas to the molecule and/or "
+            "re-center the 3D camera."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "fit_2d": {
+                    "type": "boolean",
+                    "description": "Also fit the 2D canvas to the molecule.",
+                },
+                "reset_3d_camera": {
+                    "type": "boolean",
+                    "description": "Also reset and re-center the 3D camera.",
+                },
+            },
+        },
+    },
+    {
+        "name": "set_color_override",
+        "description": (
+            "Color atoms and/or bonds in the 3D viewer to emphasize them "
+            "(active sites, results, selections). Overrides persist across "
+            "redraws until reset. One call can reset and recolor: 'reset' is "
+            "applied first, then the new colors. Colors are hex ('#FF0000') or "
+            "names. Atom indices come from get_mapped_smiles or "
+            "get_atom_properties."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "atom_colors": {
+                    "type": "object",
+                    "description": 'Atom index -> color, e.g. {"0": "#FF0000"}.',
+                    "additionalProperties": {"type": "string"},
+                },
+                "atom_pair_colors": {
+                    "type": "object",
+                    "description": (
+                        "'i-j' atom pair -> color for the bond between them, "
+                        'e.g. {"0-3": "#0000FF"}. Errors if there is no such bond.'
+                    ),
+                    "additionalProperties": {"type": "string"},
+                },
+                "bond_colors": {
+                    "type": "object",
+                    "description": 'Bond index -> color, e.g. {"2": "#00FF00"}.',
+                    "additionalProperties": {"type": "string"},
+                },
+                "reset": {
+                    "type": "string",
+                    "enum": ["atoms", "bonds", "all"],
+                    "description": (
+                        "Clear existing overrides first (atom, bond or all) and "
+                        "restore element colors. Alone, it only clears."
+                    ),
+                },
+            },
+        },
+    },
+    {
+        "name": "hydrogens",
+        "description": (
+            "Add explicit hydrogens (RDKit AddHs; new H get 3D positions when "
+            "3D coordinates exist) or remove them (RDKit RemoveHs, leaving "
+            "them implicit). Pushes an undo checkpoint."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["add", "remove"]},
+                "explicit_only": {
+                    "type": "boolean",
+                    "description": (
+                        "add only: add H only to atoms that already declare "
+                        "explicit H (default false)."
+                    ),
+                },
+            },
+            "required": ["action"],
+        },
     },
     {
         "name": "get_app_info",
@@ -1109,43 +1143,6 @@ _TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
-        "name": "enter_3d_mode",
-        "description": (
-            "Switch the MoleditPy UI to 3D viewer mode. "
-            "Maximizes the 3D scene and minimizes the 2D drawing canvas."
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "exit_3d_mode",
-        "description": (
-            "Switch the MoleditPy UI back to 2D editing mode. "
-            "Restores the 2D drawing canvas and re-enables the editing tools "
-            "(counterpart of enter_3d_mode)."
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "fit_2d_view",
-        "description": "Fit all visible items in the 2D editor canvas into the viewport.",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "reset_3d_camera",
-        "description": "Reset and re-center the 3D camera to fit the current molecule.",
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "refresh_3d_view",
-        "description": (
-            "Force a lightweight redraw of the 3D scene. "
-            "Use after color overrides (set_cpk_color_override / "
-            "set_bond_color_override) "
-            "to make them immediately visible."
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
         "name": "check_chemistry",
         "description": (
             "Trigger MoleditPy's chemistry validation pass. "
@@ -1153,47 +1150,6 @@ _TOOLS: list[dict[str, Any]] = [
             "Also refreshes the UI info panel."
         ),
         "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "refresh_ui",
-        "description": (
-            "Sync the MoleditPy info panel, undo/redo button states, "
-            "and title bar after an edit. "
-            "Use after direct molecule modifications that bypass the undo system."
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "set_bond_color_override",
-        "description": (
-            "Override the display color of specific bonds in the 3D viewer. "
-            "bond_colors maps bond index (as string key) to a hex color "
-            '(e.g. {"0": "#FF0000", "3": "#0000FF"}). '
-            "Overrides PERSIST across redraws until cleared with "
-            "reset_cpk_color_override (scope 'bonds' or 'all'). "
-            "(Formerly named highlight_bonds.)"
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "bond_colors": {
-                    "type": "object",
-                    "description": 'Bond index → hex color, e.g. {"0": "#FF0000"}.',
-                    "additionalProperties": {"type": "string"},
-                },
-                "atom_pair_colors": {
-                    "type": "object",
-                    "description": (
-                        "'atomIndex1-atomIndex2' → hex color, e.g. "
-                        '{"0-3": "#FF0000"} — colors the bond between the '
-                        "two atoms. Easier than bond indices: use the atom "
-                        "indices from get_mapped_smiles/get_atom_properties. "
-                        "Errors if no bond exists between the pair."
-                    ),
-                    "additionalProperties": {"type": "string"},
-                },
-            },
-        },
     },
     # ------------------------------------------------------------------
     # Plugin authoring helpers
@@ -1207,27 +1163,6 @@ _TOOLS: list[dict[str, Any]] = [
             "packaging instructions."
         ),
         "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "list_app_source_tree",
-        "description": (
-            "Return a recursive directory tree of the installed moleditpy package source. "
-            "Call this first to orient yourself — it shows every file and subdirectory "
-            "with sizes, so you know exactly what paths to pass to get_app_source. "
-            "Optionally pass a sub-path (e.g. 'plugins') to tree only that subtree."
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": (
-                        "Optional sub-path within the package to tree "
-                        "(e.g. 'plugins'). Omit for the full package tree."
-                    ),
-                }
-            },
-        },
     },
     {
         "name": "get_app_source",
@@ -1260,16 +1195,6 @@ _TOOLS: list[dict[str, Any]] = [
             },
             "required": ["path"],
         },
-    },
-    {
-        "name": "get_plugin_dir",
-        "description": (
-            "Return the absolute path to MoleditPy's plugin directory "
-            "('~/.moleditpy/plugins/' on Linux/macOS, "
-            "or '%USERPROFILE%\\.moleditpy\\plugins\\' on Windows). "
-            "Write new plugin files here, then call reload_plugins."
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "reload_plugins",
@@ -1635,14 +1560,6 @@ _TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "get_file_io_config",
-        "description": (
-            "Get the current file I/O sandbox configuration: base directory, "
-            "allowed file extensions and user-approved read-only folders."
-        ),
-        "inputSchema": {"type": "object", "properties": {}},
-    },
-    {
         "name": "set_file_io_config",
         "description": (
             "Configure the file I/O sandbox. The user must approve every "
@@ -1670,6 +1587,207 @@ _TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+#: Tools merged into others in 3.0.0. Not advertised; still dispatched under
+#: their old names (and validated against these schemas) so older prompts,
+#: skills and clients keep working.
+_LEGACY_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "enter_3d_mode",
+        "description": (
+            "Switch the MoleditPy UI to 3D viewer mode. "
+            "Maximizes the 3D scene and minimizes the 2D drawing canvas."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "exit_3d_mode",
+        "description": (
+            "Switch the MoleditPy UI back to 2D editing mode. "
+            "Restores the 2D drawing canvas and re-enables the editing tools "
+            "(counterpart of enter_3d_mode)."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "refresh_ui",
+        "description": (
+            "Sync the MoleditPy info panel, undo/redo button states, "
+            "and title bar after an edit. "
+            "Use after direct molecule modifications that bypass the undo system."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "refresh_3d_view",
+        "description": (
+            "Force a lightweight redraw of the 3D scene. "
+            "Use after color overrides (set_cpk_color_override / "
+            "set_bond_color_override) "
+            "to make them immediately visible."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "fit_2d_view",
+        "description": "Fit all visible items in the 2D editor canvas into the viewport.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "reset_3d_camera",
+        "description": "Reset and re-center the 3D camera to fit the current molecule.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "set_cpk_color_override",
+        "description": (
+            "Override the CPK display color of specific atoms in the 3D viewer. "
+            "Useful for visually emphasizing active sites, selected atoms, or "
+            "computed results. Overrides PERSIST across redraws until cleared "
+            "with reset_cpk_color_override. (Formerly named highlight_atoms.)"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "atom_colors": {
+                    "type": "object",
+                    "description": (
+                        "Mapping of atom index (as string key) to hex color string "
+                        '(e.g. {"0": "#FF0000", "3": "#00FF00"}).'
+                    ),
+                    "additionalProperties": {"type": "string"},
+                }
+            },
+            "required": ["atom_colors"],
+        },
+    },
+    {
+        "name": "reset_cpk_color_override",
+        "description": (
+            "Clear color overrides set via set_cpk_color_override / "
+            "set_bond_color_override and restore default element colors. "
+            "scope: 'atoms', 'bonds', or 'all' (default 'all'). "
+            "Redraws the 3D scene once."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "scope": {
+                    "type": "string",
+                    "enum": ["atoms", "bonds", "all"],
+                    "description": "Which overrides to clear (default 'all').",
+                },
+            },
+        },
+    },
+    {
+        "name": "set_bond_color_override",
+        "description": (
+            "Override the display color of specific bonds in the 3D viewer. "
+            "bond_colors maps bond index (as string key) to a hex color "
+            '(e.g. {"0": "#FF0000", "3": "#0000FF"}). '
+            "Overrides PERSIST across redraws until cleared with "
+            "reset_cpk_color_override (scope 'bonds' or 'all'). "
+            "(Formerly named highlight_bonds.)"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "bond_colors": {
+                    "type": "object",
+                    "description": 'Bond index → hex color, e.g. {"0": "#FF0000"}.',
+                    "additionalProperties": {"type": "string"},
+                },
+                "atom_pair_colors": {
+                    "type": "object",
+                    "description": (
+                        "'atomIndex1-atomIndex2' → hex color, e.g. "
+                        '{"0-3": "#FF0000"} — colors the bond between the '
+                        "two atoms. Easier than bond indices: use the atom "
+                        "indices from get_mapped_smiles/get_atom_properties. "
+                        "Errors if no bond exists between the pair."
+                    ),
+                    "additionalProperties": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "name": "add_hydrogens",
+        "description": (
+            "Add explicit hydrogens to the current molecule (RDKit AddHs). "
+            "If 3D coordinates are already present, new H positions are "
+            "generated along with them. An undo checkpoint is pushed."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "explicit_only": {
+                    "type": "boolean",
+                    "description": (
+                        "If true, only add Hs to atoms that already declare "
+                        "explicit Hs, rather than every atom (default false)."
+                    ),
+                },
+            },
+        },
+    },
+    {
+        "name": "remove_hydrogens",
+        "description": (
+            "Strip explicit hydrogens from the current molecule (RDKit RemoveHs), "
+            "leaving them implicit. An undo checkpoint is pushed."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "clear_overlay",
+        "description": (
+            "Remove the overlay drawn by compare_structures and restore the "
+            "3D style and atom colors it changed."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_plugin_dir",
+        "description": (
+            "Return the absolute path to MoleditPy's plugin directory "
+            "('~/.moleditpy/plugins/' on Linux/macOS, "
+            "or '%USERPROFILE%\\.moleditpy\\plugins\\' on Windows). "
+            "Write new plugin files here, then call reload_plugins."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "get_file_io_config",
+        "description": (
+            "Get the current file I/O sandbox configuration: base directory, "
+            "allowed file extensions and user-approved read-only folders."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "list_app_source_tree",
+        "description": (
+            "Return a recursive directory tree of the installed moleditpy package source. "
+            "Call this first to orient yourself — it shows every file and subdirectory "
+            "with sizes, so you know exactly what paths to pass to get_app_source. "
+            "Optionally pass a sub-path (e.g. 'plugins') to tree only that subtree."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": (
+                        "Optional sub-path within the package to tree "
+                        "(e.g. 'plugins'). Omit for the full package tree."
+                    ),
+                }
+            },
+        },
+    },
+]
+
 
 # ---------------------------------------------------------------------------
 # Tool annotations (behaviour hints — clients use them to decide what needs
@@ -1684,15 +1802,12 @@ _READ_ONLY_TOOLS = {
     "get_selected_atoms",
     "get_mapped_smiles",
     "get_app_info",
-    "get_plugin_dir",
     "get_plugin_dev_manual",
-    "list_app_source_tree",
     "get_app_source",
     "list_available_plugins",
     "check_chemistry",
     "read_text_file",
     "list_directory",
-    "get_file_io_config",
     "grep_files",
     "find_files",
     "get_molecule_image",
@@ -1715,8 +1830,6 @@ _DESTRUCTIVE_TOOLS = {
     "write_file_with_xyz_block",
     "delete_file",
     "run_python",
-    "add_hydrogens",
-    "remove_hydrogens",
     "optimize_geometry",
     "set_atom_charge",
     "delete_atoms",
@@ -1726,28 +1839,22 @@ _DESTRUCTIVE_TOOLS = {
     "reset_document",
     "restart_app",
     "close_dialogs",
+    "hydrogens",
 }
 
 #: Mutating tools whose repeated call leaves the same state.
 _IDEMPOTENT_TOOLS = {
-    "set_cpk_color_override",
-    "reset_cpk_color_override",
-    "set_bond_color_override",
     "highlight_bonds",
-    "enter_3d_mode",
-    "exit_3d_mode",
-    "fit_2d_view",
-    "reset_3d_camera",
-    "refresh_3d_view",
-    "refresh_ui",
     "reload_plugins",
     "open_plugin_installer",
     "set_file_io_config",
     "trigger_3d_conversion",
     "set_3d_camera",
-    "clear_overlay",
     "set_3d_style",
     "request_read_folder",
+    "set_view_mode",
+    "refresh_view",
+    "set_color_override",
 }
 
 #: Tools that reach outside MoleditPy (network).
@@ -2541,6 +2648,86 @@ def _wait_for_3d_conversion(bridge: Any, arguments: dict[str, Any]) -> dict[str,
     return _tool_err(f"3D conversion failed: {detail}")
 
 
+def _combine(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """One tool result from several: texts joined, an error if any failed."""
+    text = "\n".join(
+        block["text"]
+        for r in results
+        for block in r.get("content", [])
+        if block.get("type") == "text"
+    )
+    return _tool_err(text) if any(r.get("isError") for r in results) else _tool_ok(text)
+
+
+def _dispatch_merged(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Run a 3.0.0 merged tool through the tools it replaced; None for others."""
+    if name == "set_view_mode":
+        mode = _str_arg(arguments, "mode").lower()
+        if mode not in ("2d", "3d"):
+            return _tool_err("'mode' must be '2d' or '3d'.")
+        return dispatch_tool(
+            bridge, "enter_3d_mode" if mode == "3d" else "exit_3d_mode", {}
+        )
+
+    if name == "refresh_view":
+        steps = ["refresh_3d_view", "refresh_ui"]
+        if arguments.get("fit_2d"):
+            steps.append("fit_2d_view")
+        if arguments.get("reset_3d_camera"):
+            steps.append("reset_3d_camera")
+        return _combine([dispatch_tool(bridge, step, {}) for step in steps])
+
+    if name == "set_color_override":
+        reset = arguments.get("reset")
+        atoms = arguments.get("atom_colors")
+        bonds = arguments.get("bond_colors")
+        pairs = arguments.get("atom_pair_colors")
+        if reset is not None and reset not in ("atoms", "bonds", "all"):
+            return _tool_err("'reset' must be 'atoms', 'bonds' or 'all'.")
+        if not (reset or atoms or bonds or pairs):
+            return _tool_err(
+                "Give atom_colors, atom_pair_colors and/or bond_colors to color, "
+                "or reset to clear overrides."
+            )
+        results = []
+        if reset:
+            results.append(
+                dispatch_tool(bridge, "reset_cpk_color_override", {"scope": reset})
+            )
+        if atoms:
+            results.append(
+                dispatch_tool(bridge, "set_cpk_color_override", {"atom_colors": atoms})
+            )
+        if bonds or pairs:
+            results.append(
+                dispatch_tool(
+                    bridge,
+                    "set_bond_color_override",
+                    {"bond_colors": bonds, "atom_pair_colors": pairs},
+                )
+            )
+        return _combine(results)
+
+    if name == "hydrogens":
+        action = _str_arg(arguments, "action").lower()
+        if action == "add":
+            return dispatch_tool(
+                bridge,
+                "add_hydrogens",
+                {"explicit_only": bool(arguments.get("explicit_only", False))},
+            )
+        if action == "remove":
+            return dispatch_tool(bridge, "remove_hydrogens", {})
+        return _tool_err("'action' must be 'add' or 'remove'.")
+
+    if name == "compare_structures" and arguments.get("clear_overlay"):
+        return dispatch_tool(bridge, "clear_overlay", {})
+
+    return None
+
+
 def dispatch_tool(
     bridge: Any,
     name: str,
@@ -2554,11 +2741,17 @@ def dispatch_tool(
     try:
         # JSON Schema is advertised to clients, but HTTP requests can bypass
         # client validation. In particular, bool("false") authorizes deletion.
-        schema = next((t["inputSchema"] for t in _TOOLS if t["name"] == name), {})
+        schema = next(
+            (t["inputSchema"] for t in (*_TOOLS, *_LEGACY_TOOLS) if t["name"] == name),
+            {},
+        )
         for key, prop in schema.get("properties", {}).items():
             if prop.get("type") == "boolean" and key in arguments:
                 if type(arguments[key]) is not bool:
                     raise ValueError(f"'{key}' must be a boolean (true or false).")
+        merged = _dispatch_merged(bridge, name, arguments)
+        if merged is not None:
+            return merged
         if name == "get_current_molecule":
             info = bridge.call("get_molecule_info")
             if not info["loaded"]:

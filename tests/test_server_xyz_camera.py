@@ -17,7 +17,6 @@ NEW_TOOLS = (
     "set_3d_camera",
     "measure_geometry",
     "compare_structures",
-    "clear_overlay",
 )
 
 WATER = "3\nwater\nO 0.0 0.0 0.0\nH 0.76 0.59 0.0\nH -0.76 0.59 0.0"
@@ -87,7 +86,6 @@ def test_image_tools_accept_atom_labels(srv):
         ("load_xyz_file", False, True),
         ("save_molecule_image", False, True),
         ("set_3d_camera", False, False),
-        ("clear_overlay", False, False),
         ("compare_structures", False, False),
     ],
 )

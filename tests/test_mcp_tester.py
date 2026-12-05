@@ -282,7 +282,7 @@ class TestTesterGUI:
     def test_json_object_param_validation(self) -> None:
         win = self._make_window()
         names = [t["name"] for t in self.tools]
-        win.tool_list.setCurrentRow(names.index("set_cpk_color_override"))
+        win.tool_list.setCurrentRow(names.index("set_color_override"))
         self.app.processEvents()
         field = win.fields[0]
         field.widget.setPlainText('{"0": "#FF0000"}')
