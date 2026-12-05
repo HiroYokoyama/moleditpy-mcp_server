@@ -65,8 +65,7 @@ def test_molecule_manipulation_tools_present(srv):
     expected = {
         "get_molecule_image",
         "get_molecule_descriptors",
-        "add_hydrogens",
-        "remove_hydrogens",
+        "hydrogens",
         "optimize_geometry",
         "set_atom_charge",
         "delete_atoms",
@@ -87,8 +86,7 @@ def test_set_atom_charge_and_delete_atoms_require_their_arguments(srv):
 
 def test_manipulation_tools_are_classified_destructive(srv):
     for name in (
-        "add_hydrogens",
-        "remove_hydrogens",
+        "hydrogens",
         "optimize_geometry",
         "set_atom_charge",
         "delete_atoms",
@@ -1485,9 +1483,11 @@ def test_apply_reaction_smarts_dispatch_error(srv):
     assert "did not match" in result["content"][0]["text"]
 
 
-def test_exit_3d_mode_tool_defined(srv):
+def test_exit_3d_mode_is_a_legacy_alias_of_set_view_mode(srv):
     names = {t["name"] for t in srv._TOOLS}
-    assert "exit_3d_mode" in names
+    assert "set_view_mode" in names
+    assert "exit_3d_mode" not in names
+    assert "exit_3d_mode" in {t["name"] for t in srv._LEGACY_TOOLS}
 
 
 def test_exit_3d_mode_dispatch(srv):
@@ -1555,7 +1555,8 @@ def test_set_bond_color_override_atom_pairs(srv):
 
 def test_bond_override_tool_renamed(srv):
     names = [t["name"] for t in srv._TOOLS]
-    assert "set_bond_color_override" in names
+    assert "set_color_override" in names
+    assert "set_bond_color_override" not in names
     assert "highlight_bonds" not in names
 
 
@@ -2122,8 +2123,10 @@ def test_reset_cpk_color_override_dispatch(srv):
 
 def test_cpk_tools_registered_highlight_atoms_renamed(srv):
     names = [t["name"] for t in srv._TOOLS]
-    assert "set_cpk_color_override" in names
-    assert "reset_cpk_color_override" in names
+    legacy = [t["name"] for t in srv._LEGACY_TOOLS]
+    assert "set_color_override" in names
+    assert "set_cpk_color_override" in legacy
+    assert "reset_cpk_color_override" in legacy
     assert "highlight_atoms" not in names
 
 

@@ -238,6 +238,22 @@ def execute_operation(ctx: Any, operation: str, args: dict[str, Any]) -> Any:
             raise ValueError("Plugin manager is not available on main window")
         return {"plugin_dir": str(mw.plugin_manager.plugin_dir)}
 
+    if operation == "close_dialogs":
+        return _recovery().close_dialogs(
+            ctx,
+            title=args.get("title") or None,
+            include_modeless=bool(args.get("include_modeless", False)),
+        )
+
+    if operation == "reset_document":
+        return _recovery_call(lambda: _recovery().reset_document(ctx))
+
+    if operation == "restart_app":
+        plugin = ctx.get_window("server_plugin") if hasattr(ctx, "get_window") else None
+        return _recovery_call(
+            lambda: _recovery().schedule_restart(ctx, resume_server=True, plugin=plugin)
+        )
+
     if operation == "reload_plugins":
         mw = ctx.get_main_window()
         if mw is None or not hasattr(mw, "plugin_manager"):
@@ -2709,11 +2725,63 @@ def _app_version(mw: Any) -> str:
 
 
 def _get_app_info(ctx: Any) -> dict[str, Any]:
+    mw = ctx.get_main_window()
     return {
         "app": "MoleditPy",
-        "version": _app_version(ctx.get_main_window()),
+        "version": _app_version(mw),
         "mcp_plugin_version": _plugin_version(),
+        "stale_qt_errors": _recovery().stale_status(),
+        "recovery_snapshot": str(_recovery().snapshot_path(mw)),
+        "dialogs": _recovery().list_dialogs(ctx)["dialogs"],
+        "document": _document_state(mw),
     }
+
+
+def _document_state(mw: Any) -> dict[str, Any]:
+    """File, unsaved flag and view (2D editor or 3D viewer) of the document."""
+    path = getattr(getattr(mw, "init_manager", None), "current_file_path", None)
+    unsaved = getattr(getattr(mw, "state_manager", None), "has_unsaved_changes", None)
+    editable = getattr(getattr(mw, "ui_manager", None), "is_2d_editable", None)
+    return {
+        "file_path": path if isinstance(path, str) and path else None,
+        "unsaved": unsaved if isinstance(unsaved, bool) else None,
+        "view": None
+        if not isinstance(editable, bool)
+        else ("2d" if editable else "3d"),
+    }
+
+
+_RECOVERY_MODULE: Any = None
+
+
+def _recovery() -> Any:
+    """The sibling ``recovery`` module, also when this file is loaded on its own."""
+    global _RECOVERY_MODULE  # pylint: disable=global-statement
+    if _RECOVERY_MODULE is None:
+        try:
+            from . import recovery  # pylint: disable=import-outside-toplevel
+
+            _RECOVERY_MODULE = recovery
+        except ImportError:
+            import importlib.util  # pylint: disable=import-outside-toplevel
+            from pathlib import Path  # pylint: disable=import-outside-toplevel
+
+            path = Path(__file__).with_name("recovery.py")
+            spec = importlib.util.spec_from_file_location("_mcp_recovery", path)
+            if spec is None or spec.loader is None:
+                raise
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _RECOVERY_MODULE = module
+    return _RECOVERY_MODULE
+
+
+def _recovery_call(fn: Any) -> dict[str, Any]:
+    """Run a recovery step, turning its RecoveryError into a ValueError message."""
+    try:
+        return fn()
+    except _recovery().RecoveryError as exc:
+        raise ValueError(str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------

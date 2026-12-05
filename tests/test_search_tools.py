@@ -454,7 +454,7 @@ def test_destructive_tools_are_marked(srv):
 
 
 def test_idempotent_non_destructive_tools_are_marked(srv):
-    tool = next(t for t in srv._TOOLS if t["name"] == "reset_3d_camera")
+    tool = next(t for t in srv._TOOLS if t["name"] == "refresh_view")
     assert tool["annotations"]["destructiveHint"] is False
     assert tool["annotations"]["idempotentHint"] is True
 

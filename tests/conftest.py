@@ -17,6 +17,8 @@ from collections.abc import Generator
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 # Keep pytest-qt and Matplotlib on the host's binding.
 os.environ.setdefault("PYTEST_QT_API", "pyside6")
 os.environ.setdefault("QT_API", "pyside6")
@@ -154,3 +156,11 @@ def make_bridge(operation_results: dict | None = None) -> MagicMock:
 
     bridge.call.side_effect = _call
     return bridge
+
+
+@pytest.fixture(autouse=True)
+def _recovery_dir_in_tmp(tmp_path_factory, monkeypatch):
+    """Keep recovery snapshots and restart records out of the user's folder."""
+    folder = tmp_path_factory.mktemp("mcp_recovery")
+    monkeypatch.setenv("MOLEDITPY_MCP_RECOVERY_DIR", str(folder))
+    yield folder

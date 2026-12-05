@@ -21,13 +21,14 @@ from __future__ import annotations
 
 import logging
 import secrets
+import time
 from pathlib import Path
 from typing import Any
 
 from .settings import SettingsContext
 
 PLUGIN_NAME = "MCP Server"
-PLUGIN_VERSION = "2.3.0"
+PLUGIN_VERSION = "3.0.0"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Expose MoleditPy via Model Context Protocol (MCP) "
@@ -221,16 +222,86 @@ def _retire_previous_load(context: Any) -> bool:
     return was_running
 
 
+#: How long a restarted app keeps trying to take the port from the old process.
+_RESUME_TIMEOUT_S = 30.0
+_RESUME_POLL_MS = 500
+
+
+def _single_shot(ms: int, fn: Any) -> None:
+    from PySide6.QtCore import QTimer  # pylint: disable=import-outside-toplevel
+
+    QTimer.singleShot(ms, fn)
+
+
+def _start_when_port_free(plugin: MCPServerPlugin, deadline: float) -> None:
+    """Start the server once the previous process has released its port."""
+    from .server import is_port_serving  # pylint: disable=import-outside-toplevel
+
+    port = plugin.context.get_setting("port", 7891)
+    if not is_port_serving(_HOST, port):
+        plugin.start()
+        return
+    if time.monotonic() >= deadline:
+        plugin.context.show_status_message(
+            f"MCP Server not resumed: port {port} is still in use.", 8000
+        )
+        return
+    _single_shot(_RESUME_POLL_MS, lambda: _start_when_port_free(plugin, deadline))
+
+
+def _finish_restart(plugin: MCPServerPlugin, record: dict[str, Any]) -> None:
+    """In a restarted app: load the snapshot, then bring the server back."""
+    from . import recovery  # pylint: disable=import-outside-toplevel
+
+    try:
+        check = recovery.apply_pending_restart(plugin.context, record)
+        if not check.get("verified", False):
+            logger.warning(
+                "MCP restart: restored document differs in %s", check.get("mismatch")
+            )
+        plugin.context.show_status_message("Restarted; document restored.", 5000)
+    except Exception:  # pylint: disable=broad-except
+        # Runs from a timer; the snapshot is still on disk for a manual open.
+        logger.exception(
+            "MCP restart: restoring the snapshot %s failed", record.get("snapshot")
+        )
+        plugin.context.show_status_message(
+            f"Restart: could not restore {record.get('snapshot')}; "
+            "open it with File > Open Project.",
+            10000,
+        )
+    if record.get("resume_server") or plugin.context.get_setting("auto_start", False):
+        _start_when_port_free(plugin, time.monotonic() + _RESUME_TIMEOUT_S)
+
+
 def initialize(context: Any) -> None:
     """Called by MoleditPy when the plugin is loaded."""
     global _plugin
+    from . import recovery  # pylint: disable=import-outside-toplevel
+
     was_running = _retire_previous_load(context)
     _plugin = MCPServerPlugin(context)
     context.register_window(_HANDLE_KEY, _plugin)
+    recovery.install_stale_counter()
 
     context.add_plugin_menu("MCP Server/Status && Settings...", _plugin.show_status)
     context.add_plugin_menu("MCP Server/Start Server", _plugin.start)
     context.add_plugin_menu("MCP Server/Stop Server", _plugin.stop)
+
+    # Only a fresh process can be the restarted app: a plugin reload in the
+    # running app has its previous load in the registry.
+    record = None
+    if context.get_window(_HANDLE_KEY + "_started") is None:
+        context.register_window(_HANDLE_KEY + "_started", True)
+        try:
+            record = recovery.read_pending_restart(context.get_main_window())
+        except Exception:  # pylint: disable=broad-except
+            logger.exception("MCP restart: reading the pending restart failed")
+    if record is not None:
+        plugin = _plugin
+        # After the main window has finished its own startup.
+        _single_shot(1000, lambda: _finish_restart(plugin, record))
+        return
 
     if was_running or _plugin.context.get_setting("auto_start", False):
         _plugin.start()
