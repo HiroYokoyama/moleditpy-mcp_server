@@ -534,12 +534,12 @@ class MCPStatusDialog(QDialog):
 
     def _on_base_dir_changed(self) -> None:
         text = self._base_dir_edit.text().strip()
+        if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
+            text = text[1:-1].strip()
         if not text:
             self._plugin.context.set_setting("file_io_base_dir", None)
             self._feedback_lbl.setText("Base folder cleared. File writes are disabled.")
             return
-        if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
-            text = text[1:-1]
         try:
             path = Path(text).expanduser()
             if not path.is_dir():
@@ -572,9 +572,16 @@ class MCPStatusDialog(QDialog):
         raw = self._plugin.context.get_setting("file_io_read_roots", None)
         return [r for r in raw if isinstance(r, str)] if isinstance(raw, list) else []
 
+    @staticmethod
+    def _dir_exists(path: str) -> bool:
+        try:
+            return Path(path).is_dir()
+        except OSError:
+            return False
+
     def _show_read_roots(self) -> None:
         roots = self._read_roots()
-        state = [(root, Path(root).is_dir()) for root in roots]
+        state = [(root, self._dir_exists(root)) for root in roots]
         if state == self._shown_roots:
             return
         selected = self._selected_read_roots()

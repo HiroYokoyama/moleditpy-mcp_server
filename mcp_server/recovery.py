@@ -471,7 +471,12 @@ def read_pending_restart(mw: Any = None) -> dict[str, Any] | None:
         path.unlink()
     if not isinstance(record, dict):
         return None
-    age = time.time() - float(record.get("created", 0) or 0)
+    try:
+        created = float(record.get("created", 0) or 0)
+    except (TypeError, ValueError):
+        logger.warning("MCP recovery: invalid restart timestamp in %s ignored", path)
+        return None
+    age = time.time() - created
     if not 0 <= age <= RESTART_MAX_AGE_S:
         logger.info("MCP recovery: stale restart record (%.0fs old) ignored", age)
         return None
