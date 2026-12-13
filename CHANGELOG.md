@@ -6,6 +6,18 @@ are those of the GitHub releases.
 Bugs that produced wrong results without any visible error are marked
 **Wrong results**, with the versions they affected and what to redo.
 
+## 3.0.1 — 2026-12-13
+
+- **File writes on non-hardlink filesystems & sandboxes (`server.py`)**: `_write_sandbox_file` now falls back to exclusive creation (`open(..., "xb")`) when `os.link` fails with `PermissionError`/`OSError` (FAT32/exFAT, SMB/OneDrive, Windows sandboxes), while still refusing concurrent overwrites (`FileExistsError`).
+- **Security & protocol hardening (`server.py`, `bridge.py`, `ui.py`)**:
+  - Skills scanner (`_scan_skill`) now blocks Windows NTFS junctions/reparse points and enforces `_SKILL_MAX_FILES` / `_SKILL_MAX_BYTES` before reading files into memory; frontmatter parser handles inline `#` comments after quoted scalars and comments before nested mappings.
+  - `_resolve_in_package` refuses Windows UNC network paths and absolute paths before calling `.resolve()`.
+  - Fixed MCP 2026-07-28 protocol routing and version validation: unknown future `MCP-Protocol-Version` headers return `-32022` instead of falling back to legacy, legacy versions in modern framing are rejected in `auto` mode, `initialize` is refused in `modern` mode, and `Mcp-Session-Id` is never emitted on error responses in `modern`-only mode.
+  - `find_files(root="files")` now enforces `allowed_extensions` like `grep_files`; `write_text_file` rejects missing/null `content`; `_hostname` rejects trailing junk after IPv6 brackets (`[::1]evil.com`); `do_POST` drains unread bodies before 403 on Windows; `ui.py` clears `file_io_base_dir` on empty quotes (`""`) instead of resolving CWD and guards `Path.is_dir()` against `OSError` in the status poll timer.
+- **Bridge stability & correctness (`bridge.py`, `recovery.py`)**:
+  - `MCPBridge.call` emits under `_pending_lock` and `close()` wakes in-flight `"running"` callers as well as `"queued"` callers; per-call modal watch `QTimer` and `_ask_user` timeout timer are parented, stopped, and cleaned up without leaking.
+  - `_xyz_charge_override` clears `always_ask_charge` and `skip_chemistry_checks` when `charge` is omitted so user preferences do not make `show_xyz` silently skip chemistry; `_run_python` catches `SystemExit`/`KeyboardInterrupt`; `_request_read_folder` re-reads `file_io_read_roots` after approval to avoid TOCTOU overwrites; `_set_bond_colors` validates dict inputs, bounds-checks atom pairs on real molecules, and pops `None` overrides; `_edit_bonds` refreshes the UI; `_get_selected_atoms` bounds-checks stale 2D indices; `_apply_reaction_smarts` rejects 0-product templates; `_dihedral_deg` uses a floating-point collinearity tolerance; `run_grep` marks adjacent matches with `:`; `_slice_lines` handles empty files and rejects booleans; `read_pending_restart` ignores corrupt timestamps.
+
 ## 3.0.0 — 2026-12-05
 
 - New recovery tools: reset_document, restart_app and close_dialogs, so a client can recover the document and the app state over MCP when an earlier operation left dialogs open or the editor in a bad state.

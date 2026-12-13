@@ -199,10 +199,15 @@ def test_ask_user_uses_app_dialog_default_no(bridge_mod, monkeypatch, yes):
     assert cls.call_args.args[0] is ctx.get_main_window.return_value
     box.setStandardButtons.assert_called_once_with(0x4000 | 0x10000)
     box.setDefaultButton.assert_called_once_with(0x10000)
-    # the dialog declines by itself before the server stops waiting
-    delay, slot = timer.singleShot.call_args.args
-    assert slot is box.reject
+    # the dialog declines by itself before the server stops waiting, and
+    # cancels the timer as soon as the dialog closes
+    timer.assert_called_once_with(box)
+    timer_inst = timer.return_value
+    timer_inst.setSingleShot.assert_called_once_with(True)
+    timer_inst.timeout.connect.assert_called_once_with(box.reject)
+    (delay,) = timer_inst.start.call_args.args
     assert delay / 1000 < 300.0
+    timer_inst.stop.assert_called_once()
     assert bridge_mod._approval_pending is False
 
 

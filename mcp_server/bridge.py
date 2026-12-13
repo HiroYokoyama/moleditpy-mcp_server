@@ -382,23 +382,33 @@ def _parse_atom_pair(pair: str) -> tuple:
 
 
 def _set_bond_colors(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
-    bond_colors = args.get("bond_colors") or {}
-    pair_colors = args.get("atom_pair_colors") or {}
+    raw_bond = args.get("bond_colors")
+    raw_pair = args.get("atom_pair_colors")
+    if raw_bond is not None and not isinstance(raw_bond, dict):
+        raise ValueError("'bond_colors' must be a dict mapping bond index to color.")
+    if raw_pair is not None and not isinstance(raw_pair, dict):
+        raise ValueError("'atom_pair_colors' must be a dict mapping atom pair to color.")
+    bond_colors = raw_bond or {}
+    pair_colors = raw_pair or {}
     if not bond_colors and not pair_colors:
         raise ValueError("Provide 'bond_colors' and/or 'atom_pair_colors'.")
     ctrl = ctx.get_3d_controller()
     if ctrl is None:
         raise ValueError("3D controller is not available (is the 3D viewer active?)")
 
-    resolved: dict[int, str] = {}
+    resolved: dict[int, Any] = {}
     if pair_colors:
         mol = ctx.current_molecule
         if mol is None:
             raise ValueError(
                 "No molecule with 3D data — run trigger_3d_conversion first."
             )
+        num_atoms = mol.GetNumAtoms()
         for pair, color in pair_colors.items():
             idx1, idx2 = _parse_atom_pair(str(pair))
+            if isinstance(num_atoms, int):
+                idx1 = _check_atom_index(mol, idx1)
+                idx2 = _check_atom_index(mol, idx2)
             bond = mol.GetBondBetweenAtoms(idx1, idx2)
             if bond is None:
                 raise ValueError(f"No bond exists between atoms {idx1} and {idx2}.")
@@ -412,7 +422,11 @@ def _set_bond_colors(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
         # One redraw for the whole batch, as for atom colors: the per-bond
         # controller call redraws the molecule every time, and a few hundred
         # bonds outlast the HTTP timeout.
-        store.update(resolved)
+        for bond_idx, color in resolved.items():
+            if color is None:
+                store.pop(bond_idx, None)
+            else:
+                store[bond_idx] = color
         _restyle_and_redraw(manager, None)
     else:
         for bond_idx, color in resolved.items():
@@ -537,10 +551,12 @@ def _hill_formula(symbols: list[str]) -> str:
     return "".join(e + (str(counts[e]) if counts[e] > 1 else "") for e in order)
 
 
-def _get_atom_properties(ctx: Any, atom_indices: list[int]) -> dict[str, Any]:
+def _get_atom_properties(ctx: Any, atom_indices: Any) -> dict[str, Any]:
     mol = ctx.current_molecule
     if mol is None:
         return {"atoms": []}
+    if atom_indices is not None and not isinstance(atom_indices, (list, tuple)):
+        raise ValueError("'atom_indices' must be a list of integer atom indices")
     if atom_indices:
         atom_indices = [_check_atom_index(mol, i) for i in atom_indices]
     else:
@@ -615,7 +631,10 @@ def _get_selected_atoms(ctx: Any) -> dict[str, Any]:
     mol = ctx.current_molecule
     atoms: list[dict[str, Any]] = []
     if mol and indices:
+        n_atoms = mol.GetNumAtoms()
         for idx in indices:
+            if isinstance(n_atoms, int) and not (0 <= idx < n_atoms):
+                continue
             atom = mol.GetAtomWithIdx(idx)
             atoms.append(
                 {
@@ -720,6 +739,9 @@ def _xyz_charge_override(
     elif charge is not None:
         settings["skip_chemistry_checks"] = False
         settings["always_ask_charge"] = True
+    else:
+        settings["skip_chemistry_checks"] = False
+        settings["always_ask_charge"] = False
     try:
         yield state
     finally:
@@ -879,7 +901,7 @@ def _select_product_by_anchor(
         for i, match in enumerate(matches):
             if i >= len(products):
                 break
-            if target in match:
+            if target in match and products[i]:
                 candidates.append((i, products[i][0].GetNumAtoms()))
         if candidates:
             candidates.sort(key=lambda item: item[1], reverse=True)
@@ -952,6 +974,10 @@ def _apply_reaction_smarts(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
         rxn = AllChem.ReactionFromSmarts(reaction_smarts)
     except Exception as exc:
         raise ValueError(f"Invalid reaction SMARTS: {exc}") from exc
+    if rxn is None or rxn.GetNumProductTemplates() == 0:
+        raise ValueError(
+            "Invalid reaction SMARTS: pattern must define at least one product template."
+        )
 
     # Try with explicit hydrogens first so a SMARTS can match [H], then without.
     # Both attempts are needed: AddHs turns hydrogens into real atoms, so a
@@ -967,7 +993,7 @@ def _apply_reaction_smarts(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
         if not products:
             continue
         selected = _select_product_by_anchor(rxn, candidate, products, anchor)
-        if selected is None:
+        if selected is None or not products[selected]:
             continue
         matched = True
         clean_mol = _clean_reaction_product(products[selected][0])
@@ -1133,6 +1159,11 @@ def _moleditpy_pkg_root() -> Any:
 
 def _resolve_in_package(pkg_root: Any, rel_path: str) -> Any:
     """Resolve *rel_path* under *pkg_root*, refusing anything that escapes it."""
+    from pathlib import Path  # pylint: disable=import-outside-toplevel
+
+    refuse_network_path(rel_path)
+    if Path(rel_path).is_absolute():
+        raise ValueError(f"Path {rel_path!r} is outside the moleditpy package")
     target = (pkg_root / rel_path).resolve()
     try:
         target.relative_to(pkg_root)
@@ -1246,7 +1277,8 @@ def _run_python(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
     import contextlib  # pylint: disable=import-outside-toplevel
     import io  # pylint: disable=import-outside-toplevel
 
-    code = args.get("code", "").strip()
+    raw_code = args.get("code")
+    code = raw_code.strip() if isinstance(raw_code, str) else ""
     if not code:
         raise ValueError("'code' argument is required")
     # Decided here, on the GUI thread, from the user's own setting: the file
@@ -1278,7 +1310,12 @@ def _run_python(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
     stdout_buf = io.StringIO()
     stderr_buf = io.StringIO()
     with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
-        exec(code, namespace)  # noqa: S102
+        try:
+            exec(code, namespace)  # noqa: S102
+        except (SystemExit, KeyboardInterrupt) as exc:
+            raise RuntimeError(
+                f"run_python aborted with {type(exc).__name__}: {exc}"
+            ) from None
     return {
         "stdout": stdout_buf.getvalue(),
         "stderr": stderr_buf.getvalue(),
@@ -1379,11 +1416,15 @@ def _ask_user(ctx: Any, title: str, text: str) -> bool:
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
     )
     box.setDefaultButton(QMessageBox.StandardButton.No)
-    QTimer.singleShot(APPROVAL_TIMEOUT_MS, box.reject)
+    timer = QTimer(box)
+    timer.setSingleShot(True)
+    timer.timeout.connect(box.reject)
+    timer.start(APPROVAL_TIMEOUT_MS)
     _approval_pending = True
     try:
         answer = box.exec()
     finally:
+        timer.stop()
         _approval_pending = False
     return answer == QMessageBox.StandardButton.Yes
 
@@ -1421,9 +1462,11 @@ def _request_read_folder(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
         "Status & Settings.\n\nAllow?"
     )
     if not _ask_user(ctx, "MCP Server: allow read access?", text):
-        return {"added": False, "declined": True, "read_roots": roots}
-    roots.append(target)
-    ctx.set_setting("file_io_read_roots", roots)
+        return {"added": False, "declined": True, "read_roots": _read_roots(ctx)}
+    roots = _read_roots(ctx)
+    if not any(os.path.normcase(os.path.realpath(r)) == os.path.normcase(target) for r in roots):
+        roots.append(target)
+        ctx.set_setting("file_io_read_roots", roots)
     ctx.show_status_message(f"MCP read-only folder added: {target}", 5000)
     return {"added": True, "read_roots": roots}
 
@@ -1477,10 +1520,13 @@ def _clamp_dimension(value: Any, default: int = 900) -> int:
     """Pixel dimensions are clamped, not validated away: a client guessing a
     huge canvas is far more likely than one trying to abuse the renderer, and
     clamping keeps the call useful instead of just failing it."""
-    try:
-        pixels = int(value)
-    except (TypeError, ValueError, OverflowError):
+    if isinstance(value, bool):
         pixels = default
+    else:
+        try:
+            pixels = int(value)
+        except (TypeError, ValueError, OverflowError):
+            pixels = default
     return max(128, min(pixels, 2048))
 
 
@@ -1495,8 +1541,8 @@ def _get_molecule_image(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
     view = (args.get("view") or "auto").strip().lower()
     if view not in ("auto", "2d", "3d"):
         raise ValueError("'view' must be 'auto', '2d', or '3d'")
-    width = _clamp_dimension(args.get("width", 900))
-    height = _clamp_dimension(args.get("height", 700))
+    width = _clamp_dimension(args.get("width", 900), 900)
+    height = _clamp_dimension(args.get("height", 700), 700)
 
     if view == "auto":
         mol = ctx.current_molecule
@@ -1909,7 +1955,10 @@ def _dihedral_deg(
     b1 = [x / n1 for x in b1]
     v = _sub(b0, [_dot(b0, b1) * x for x in b1])
     w = _sub(b2, [_dot(b2, b1) * x for x in b1])
-    if _dot(v, v) == 0.0 or _dot(w, w) == 0.0:
+    if (
+        _dot(v, v) <= 1e-12 * max(_dot(b0, b0), 1.0)
+        or _dot(w, w) <= 1e-12 * max(_dot(b2, b2), 1.0)
+    ):
         raise ValueError("Dihedral undefined: three atoms are collinear")
     return math.degrees(math.atan2(_dot(_cross(b1, v), w), _dot(v, w)))
 
@@ -1973,7 +2022,7 @@ def split_xyz_blocks(text: str) -> list[tuple]:
     """
     lines = text.splitlines()
     first = next((ln for ln in lines if ln.strip()), "")
-    if not first.strip().isdigit():
+    if not (first.strip().isascii() and first.strip().isdigit()):
         atoms = [ln for ln in lines if ln.strip()]
         return [("", atoms)] if atoms else []
     frames: list[tuple] = []
@@ -1983,7 +2032,7 @@ def split_xyz_blocks(text: str) -> list[tuple]:
             i += 1
             continue
         count_text = lines[i].strip()
-        if not count_text.isdigit():
+        if not (count_text.isascii() and count_text.isdigit()):
             raise ValueError(
                 f"Expected an atom count on line {i + 1}, got {count_text!r}"
             )
@@ -2226,6 +2275,7 @@ def _edit_bonds(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
         result["sanitized"] = False
     ctx.current_molecule = rw.GetMol()
     ctx.push_undo_checkpoint()
+    ctx.refresh_ui()
     result["changed"] = True
     result["num_bonds"] = rw.GetNumBonds()
     return result
@@ -2648,7 +2698,10 @@ def _compute_partial_charges(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
     mol = ctx.current_molecule
     if mol is None:
         raise ValueError("No molecule loaded")
-    atom_indices = args.get("atom_indices") or []
+    raw_indices = args.get("atom_indices")
+    if raw_indices is not None and not isinstance(raw_indices, (list, tuple)):
+        raise ValueError("'atom_indices' must be a list of integer atom indices")
+    atom_indices = raw_indices or []
 
     import math  # pylint: disable=import-outside-toplevel
 
@@ -2852,8 +2905,12 @@ class MCPBridge(QObject):
             if self._closed:
                 raise RuntimeError("MCP bridge has stopped")
             self._pending[id(container)] = container
+            try:
+                self._request.emit(operation, dict(args), container)
+            except RuntimeError:
+                self._pending.pop(id(container), None)
+                raise RuntimeError("MCP bridge has stopped") from None
         try:
-            self._request.emit(operation, dict(args), container)
             completed = container["event"].wait(timeout)
         finally:
             with self._pending_lock:
@@ -2874,14 +2931,14 @@ class MCPBridge(QObject):
     # ------------------------------------------------------------------
 
     def close(self) -> None:
-        """Reject new calls and wake callers whose GUI work has not started."""
+        """Reject new calls and wake waiting callers."""
         with self._pending_lock:
             self._closed = True
             pending = list(self._pending.values())
         for c in pending:
             with c["lock"]:
-                if c["state"] == "queued":
-                    c["state"] = "cancelled"
+                if c["state"] in ("queued", "running"):
+                    c["state"] = "cancelled" if c["state"] == "queued" else "answered"
                     c["error"] = RuntimeError("MCP bridge has stopped")
                     c["event"].set()
 
@@ -2902,7 +2959,7 @@ class MCPBridge(QObject):
         watch = (
             None
             if _asks_user_itself(self._context, operation)
-            else _start_modal_watch(operation, c)
+            else _start_modal_watch(operation, c, parent=self)
         )
         result: Any = None
         error: Exception | None = None
@@ -2917,6 +2974,12 @@ class MCPBridge(QObject):
         finally:
             if watch is not None:
                 watch.stop()
+                try:
+                    watch.timeout.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+                if hasattr(watch, "deleteLater"):
+                    watch.deleteLater()
             with c["lock"]:
                 # The modal watch may already have answered the caller.
                 if c["state"] != "answered":
@@ -2943,7 +3006,9 @@ def _asks_user_itself(ctx: Any, operation: str) -> bool:
         return False
 
 
-def _start_modal_watch(operation: str, c: dict[str, Any]) -> Any:
+def _start_modal_watch(
+    operation: str, c: dict[str, Any], parent: Any = None
+) -> Any:
     """Answer the waiting caller with an error if *operation* opens a modal
     dialog.
 
@@ -2961,7 +3026,7 @@ def _start_modal_watch(operation: str, c: dict[str, Any]) -> Any:
         )
 
         baseline = QApplication.activeModalWidget()
-        timer = QTimer()
+        timer = QTimer(parent) if parent is not None else QTimer()
         timer.setInterval(_MODAL_POLL_MS)
     except Exception:  # pylint: disable=broad-except
         return None

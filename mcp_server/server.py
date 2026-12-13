@@ -2055,19 +2055,28 @@ def _check_extension(path: Path, allowed_extensions: list[str]) -> None:
 def _write_sandbox_file(target: Path, content: str | bytes, overwrite: bool) -> None:
     """Replace a directory entry instead of truncating an existing hardlink."""
     target.parent.mkdir(parents=True, exist_ok=True)
+    raw = content if isinstance(content, bytes) else content.encode("utf-8")
     with tempfile.TemporaryDirectory(
         prefix=".mcp-write-", dir=target.parent
     ) as directory:
         staged = Path(directory) / "content"
-        if isinstance(content, bytes):
-            staged.write_bytes(content)
-        else:
-            staged.write_text(content, encoding="utf-8")
+        staged.write_bytes(raw)
         if overwrite:
             os.replace(staged, target)
-        else:
-            # Publishing a new name must not overwrite a concurrent creation.
+            return
+        # Publishing a new name must not overwrite a concurrent creation.
+        try:
             os.link(staged, target)
+            return
+        except FileExistsError:
+            raise
+        except OSError:
+            # Filesystems or sandboxes without hard-link support (FAT32/exFAT,
+            # SMB/OneDrive, Windows AppContainer) fail os.link with EPERM/EACCES/
+            # ENOTSUP. Exclusive creation still refuses concurrent overwrites
+            # and never truncates an existing file or hardlink.
+            with open(target, "xb") as fh:
+                fh.write(raw)
 
 
 def normalize_extensions(raw: Any) -> list[str]:
@@ -2299,8 +2308,22 @@ def _resolve_search_root(
     return base, start, exts
 
 
-def _walk_files(start: Path, name_glob: str) -> Any:
-    """Yield files under *start* whose name matches *name_glob*, in sorted order.
+def _is_link_or_reparse(path: Path) -> bool:
+    """True for symlinks, Windows NTFS junctions/reparse points, or unreadable entries."""
+    import stat  # pylint: disable=import-outside-toplevel
+
+    try:
+        info = path.lstat()
+        return stat.S_ISLNK(info.st_mode) or bool(
+            getattr(info, "st_file_attributes", 0)
+            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        )
+    except OSError:
+        return True
+
+
+def _walk_files(start: Path, name_glob: str = "*") -> Any:
+    """Walk *start* yielding non-link files matching *name_glob*.
 
     Cache/VCS/virtualenv directories are pruned *below* *start* only: testing
     the absolute path instead would skip everything when the tree itself
@@ -2308,27 +2331,16 @@ def _walk_files(start: Path, name_glob: str) -> Any:
     them before filtering wastes the whole search on ``node_modules``.
     """
     pattern = name_glob or "*"
-    import stat
-
-    def _is_link(path: Path) -> bool:
-        try:
-            info = path.lstat()
-            return stat.S_ISLNK(info.st_mode) or bool(
-                getattr(info, "st_file_attributes", 0)
-                & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-            )
-        except OSError:
-            return True
 
     for dirpath, dirnames, filenames in os.walk(start):
         dirnames[:] = sorted(
             d
             for d in dirnames
-            if d not in _SEARCH_SKIP_DIRS and not _is_link(Path(dirpath, d))
+            if d not in _SEARCH_SKIP_DIRS and not _is_link_or_reparse(Path(dirpath, d))
         )
         for filename in sorted(filenames):
             path = Path(dirpath, filename)
-            if fnmatch.fnmatch(filename, pattern) and not _is_link(path):
+            if fnmatch.fnmatch(filename, pattern) and not _is_link_or_reparse(path):
                 yield path
 
 
@@ -2362,10 +2374,18 @@ def run_grep(
     max_matches: int = 100,
 ) -> str:
     """Search file contents under *start* and format the matches for an LLM."""
-    if not pattern:
+    if not isinstance(pattern, str) or not pattern:
         raise ValueError("'pattern' argument is required.")
-    context = max(0, min(int(context), 10))
-    max_matches = max(1, min(int(max_matches), 500))
+    if context is None:
+        context = 0
+    if isinstance(context, bool) or not isinstance(context, int):
+        raise ValueError("'context' must be an integer.")
+    if max_matches is None:
+        max_matches = 100
+    if isinstance(max_matches, bool) or not isinstance(max_matches, int):
+        raise ValueError("'max_matches' must be an integer.")
+    context = max(0, min(context, 10))
+    max_matches = max(1, min(max_matches, 500))
     flags = re.IGNORECASE if ignore_case else 0
     try:
         regex = re.compile(re.escape(pattern) if fixed_string else pattern, flags)
@@ -2396,6 +2416,7 @@ def run_grep(
             continue
         files_with_matches += 1
         rel = path.relative_to(base).as_posix()
+        hit_set = set(hits)
         shown: set = set()
         for i in hits:
             if matches >= max_matches:
@@ -2406,7 +2427,7 @@ def run_grep(
                 if j in shown:
                     continue
                 shown.add(j)
-                sep = ":" if j == i else "-"
+                sep = ":" if j in hit_set else "-"
                 body = lines[j].rstrip()
                 if len(body) > _GREP_MAX_LINE_CHARS:
                     body = body[:_GREP_MAX_LINE_CHARS] + " …"
@@ -2425,13 +2446,23 @@ def run_grep(
 
 
 def run_find(
-    start: Path, base: Path, name_glob: str = "*", max_results: int = 200
+    start: Path,
+    base: Path,
+    name_glob: str = "*",
+    max_results: int = 200,
+    allowed_exts: list[str] | None = None,
 ) -> str:
     """List file paths under *start* matching *name_glob*."""
-    max_results = max(1, min(int(max_results), 1000))
+    if max_results is None:
+        max_results = 200
+    if isinstance(max_results, bool) or not isinstance(max_results, int):
+        raise ValueError("'max_results' must be an integer.")
+    max_results = max(1, min(max_results, 1000))
     found: list[str] = []
     truncated = False
     for path in _walk_files(start, name_glob):
+        if allowed_exts is not None and path.suffix.lower() not in allowed_exts:
+            continue
         if len(found) >= max_results:
             truncated = True
             break
@@ -2452,9 +2483,23 @@ def _slice_lines(text: str, start_line: Any, end_line: Any) -> str:
     """Return the 1-based [start_line, end_line] slice of *text*, annotated."""
     if start_line is None and end_line is None:
         return text
+    if start_line is not None and (
+        isinstance(start_line, bool) or not isinstance(start_line, int)
+    ):
+        raise ValueError("'start_line' must be an integer.")
+    if end_line is not None and (
+        isinstance(end_line, bool) or not isinstance(end_line, int)
+    ):
+        raise ValueError("'end_line' must be an integer.")
     lines = text.splitlines()
-    first = max(1, int(start_line or 1))
-    last = len(lines) if end_line is None else min(len(lines), int(end_line))
+    first = max(1, start_line or 1)
+    if not lines:
+        if first == 1 and (end_line is None or end_line >= 0):
+            return "[lines 0-0 of 0]\n"
+        raise ValueError(
+            f"start_line {first} is past the end of the file (0 lines)."
+        )
+    last = len(lines) if end_line is None else min(len(lines), end_line)
     if first > len(lines):
         raise ValueError(
             f"start_line {first} is past the end of the file ({len(lines)} lines)."
@@ -3476,6 +3521,7 @@ def dispatch_tool(
                         base,
                         name_glob=_str_arg(arguments, "pattern", "*"),
                         max_results=arguments.get("max_results", 200),
+                        allowed_exts=allowed_exts,
                     )
                 )
             return _tool_ok(
@@ -3614,10 +3660,12 @@ def dispatch_tool(
 
         if name == "write_text_file":
             user_path = _str_arg(arguments, "path")
-            content = _text_arg(arguments.get("content", ""))
-            overwrite = bool(arguments.get("overwrite", False))
             if not user_path:
                 return _tool_err("'path' argument is required.")
+            if "content" not in arguments or arguments["content"] is None:
+                return _tool_err("'content' argument is required.")
+            content = _text_arg(arguments["content"])
+            overwrite = bool(arguments.get("overwrite", False))
             if len(content.encode("utf-8")) > _MAX_FILE_BYTES:
                 return _tool_err(
                     f"Content exceeds the {_MAX_FILE_BYTES // 1024 // 1024} MB limit."
@@ -3733,7 +3781,11 @@ def dispatch_tool(
             if files:
                 lines.append("Files:")
                 for f in files:
-                    lines.append(f"  {f.name}  ({f.stat().st_size:,} bytes)")
+                    try:
+                        fsize = f"{f.stat().st_size:,} bytes"
+                    except OSError:
+                        fsize = "size unavailable"
+                    lines.append(f"  {f.name}  ({fsize})")
             if not dirs and not files:
                 lines.append("(empty)")
             return _tool_ok("\n".join(lines))
@@ -3810,7 +3862,12 @@ def is_modern_request(message: dict[str, Any], headers: dict[str, str]) -> bool:
     meta = params.get("_meta") or {}
     if isinstance(meta, dict) and meta.get(_META_PROTOCOL_VERSION):
         return True
-    return headers.get("mcp-protocol-version", "") in _MODERN_PROTOCOL_VERSIONS
+    if headers.get("mcp-method"):
+        return True
+    header_version = headers.get("mcp-protocol-version", "")
+    if header_version and header_version not in _LEGACY_PROTOCOL_VERSIONS:
+        return True
+    return header_version in _MODERN_PROTOCOL_VERSIONS
 
 
 def validate_modern_request(
@@ -3853,7 +3910,8 @@ def validate_modern_request(
         }
     requested = meta_version or header_version
     allowed = supported_versions(mode)
-    if requested not in allowed:
+    modern_allowed = [v for v in allowed if v in _MODERN_PROTOCOL_VERSIONS]
+    if requested not in modern_allowed:
         return {
             "code": _ERR_UNSUPPORTED_PROTOCOL_VERSION,
             "message": "Unsupported protocol version",
@@ -3944,10 +4002,35 @@ class SkillError(Exception):
 def _yaml_scalar(raw: str) -> Any:
     """Decode the plain or quoted scalars the SKILL.md frontmatter uses."""
     value = raw.strip()
-    if len(value) >= 2 and value[0] == value[-1] == '"':
-        return json.loads(value)
-    if len(value) >= 2 and value[0] == value[-1] == "'":
-        return value[1:-1].replace("''", "'")
+    if value.startswith('"'):
+        # Allow an inline `# comment` after the closing double quote.
+        end_idx = 1
+        escaped = False
+        while end_idx < len(value):
+            ch = value[end_idx]
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                trailing = value[end_idx + 1 :].lstrip()
+                if not trailing or trailing.startswith("#"):
+                    return json.loads(value[: end_idx + 1])
+                break
+            end_idx += 1
+    if value.startswith("'"):
+        # Allow an inline `# comment` after the closing single quote ('' escapes ').
+        end_idx = 1
+        while end_idx < len(value):
+            if value[end_idx] == "'":
+                if end_idx + 1 < len(value) and value[end_idx + 1] == "'":
+                    end_idx += 2
+                    continue
+                trailing = value[end_idx + 1 :].lstrip()
+                if not trailing or trailing.startswith("#"):
+                    return value[1:end_idx].replace("''", "'")
+                break
+            end_idx += 1
     if " #" in value:
         value = value.split(" #", 1)[0].rstrip()
     lowered = value.lower()
@@ -4032,7 +4115,9 @@ def parse_frontmatter(text: str) -> dict[str, Any]:
                 result[key] = _yaml_scalar(rest)
             else:
                 nxt = i
-                while nxt < len(block) and not block[nxt].strip():
+                while nxt < len(block) and (
+                    not block[nxt].strip() or block[nxt].lstrip().startswith("#")
+                ):
                     nxt += 1
                 child = (
                     len(block[nxt]) - len(block[nxt].lstrip(" "))
@@ -4056,7 +4141,11 @@ def _skill_mime(path: Path) -> str:
 def _scan_skill(skill_dir: Path) -> dict[str, Any] | None:
     """Build the skills/list entry for one skill directory, or None to skip it."""
     skill_md = skill_dir / "SKILL.md"
-    if skill_dir.is_symlink() or not skill_md.is_file() or skill_md.is_symlink():
+    if (
+        _is_link_or_reparse(skill_dir)
+        or not skill_md.is_file()
+        or _is_link_or_reparse(skill_md)
+    ):
         return None
     name = skill_dir.name
     try:
@@ -4072,31 +4161,47 @@ def _scan_skill(skill_dir: Path) -> dict[str, Any] | None:
         logger.warning("Skipping skill %s: frontmatter name/description invalid", name)
         return None
 
+    skill_root = skill_dir.resolve()
     files: dict[str, Path] = {}
     manifest: list[dict[str, Any]] = []
     total = 0
-    for path in sorted(skill_dir.rglob("*")):
-        rel_parts = path.relative_to(skill_dir).parts
-        if (
-            path.is_symlink()
-            or not path.is_file()
-            or any(part.startswith(".") or part == "__pycache__" for part in rel_parts)
-        ):
-            continue
-        data = path.read_bytes()
-        uri = f"{_SKILL_SCHEME}{name}/{'/'.join(rel_parts)}"
-        files[uri] = path
-        manifest.append(
-            {
-                "uri": uri,
-                "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
-                "size": len(data),
-            }
+    for dirpath, dirnames, filenames in os.walk(skill_dir):
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if not d.startswith(".")
+            and d != "__pycache__"
+            and not _is_link_or_reparse(Path(dirpath, d))
         )
-        total += len(data)
-    if len(manifest) > _SKILL_MAX_FILES or total > _SKILL_MAX_BYTES:
-        logger.warning("Skipping skill %s: over the extension's size limits", name)
-        return None
+        for filename in sorted(filenames):
+            if filename.startswith("."):
+                continue
+            path = Path(dirpath, filename)
+            if _is_link_or_reparse(path) or not path.is_file():
+                continue
+            try:
+                path.resolve().relative_to(skill_root)
+                file_size = path.stat().st_size
+            except (OSError, ValueError):
+                continue
+            if len(manifest) + 1 > _SKILL_MAX_FILES or total + file_size > _SKILL_MAX_BYTES:
+                logger.warning("Skipping skill %s: over the extension's size limits", name)
+                return None
+            data = path.read_bytes()
+            if total + len(data) > _SKILL_MAX_BYTES:
+                logger.warning("Skipping skill %s: over the extension's size limits", name)
+                return None
+            rel_parts = path.relative_to(skill_dir).parts
+            uri = f"{_SKILL_SCHEME}{name}/{'/'.join(rel_parts)}"
+            files[uri] = path
+            manifest.append(
+                {
+                    "uri": uri,
+                    "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+                    "size": len(data),
+                }
+            )
+            total += len(data)
     skill_uri = f"{_SKILL_SCHEME}{name}/SKILL.md"
     return {
         "entry": {"uri": skill_uri, "frontmatter": frontmatter, "resources": manifest},
@@ -4223,7 +4328,12 @@ def _hostname(host_header: str) -> str:
     """The host part of a ``Host`` header value: ``[::1]:7891`` -> ``::1``."""
     host = host_header.strip().lower()
     if host.startswith("["):
-        return host[1:].split("]", 1)[0]
+        if "]" not in host:
+            return ""
+        inside, rest = host[1:].split("]", 1)
+        if rest and not (rest.startswith(":") and rest[1:].isdigit()):
+            return ""
+        return inside
     return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
 
 
@@ -4380,6 +4490,8 @@ class _MCPHandler(BaseHTTPRequestHandler):
             self.send_error(404, "Use POST /mcp")
             return
         if not self._request_is_local():
+            if length and length <= _MAX_BODY_BYTES:
+                self.rfile.read(length)
             self.send_error(403, "Forbidden origin")
             return
         if length is None:
@@ -4407,8 +4519,12 @@ class _MCPHandler(BaseHTTPRequestHandler):
                 }
             )
             return
-        if not isinstance(message, dict) or not isinstance(
-            message.get("params") or {}, dict
+        raw_params = message.get("params") if isinstance(message, dict) else None
+        raw_method = message.get("method") if isinstance(message, dict) else None
+        if (
+            not isinstance(message, dict)
+            or (raw_params is not None and not isinstance(raw_params, dict))
+            or (raw_method is not None and not isinstance(raw_method, str))
         ):
             # Batches were removed from MCP (2025-06-18); a bare value or a
             # non-object params is not a request this server can route.
@@ -4534,6 +4650,8 @@ class _MCPHandler(BaseHTTPRequestHandler):
                 self._cfg("server_version"),
             )
         if method == "initialize":
+            if modern or self._cfg("protocol_mode") == "modern":
+                raise _MethodNotFound(method)
             return {
                 "protocolVersion": negotiate_legacy_version(
                     params.get("protocolVersion")
@@ -4555,8 +4673,12 @@ class _MCPHandler(BaseHTTPRequestHandler):
             return result
         if method == "tools/call":
             tool_name = params.get("name", "")
-            arguments: dict[str, Any] = params.get("arguments") or {}
-            if not isinstance(arguments, dict):
+            raw_args = params.get("arguments")
+            if raw_args is None:
+                arguments: dict[str, Any] = {}
+            elif isinstance(raw_args, dict):
+                arguments = raw_args
+            else:
                 return _tool_err("'arguments' must be a JSON object.")
             if self._cfg("bridge") is None:
                 return _tool_err("Bridge not initialized.")
@@ -4610,7 +4732,7 @@ class _MCPHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        if not modern:
+        if not modern and self._cfg("protocol_mode") != "modern":
             # Sessions exist only in the handshake era; 2026-07-28 servers
             # must not mint or echo a session id.
             self.send_header("Mcp-Session-Id", self._cfg("session_id"))
@@ -4719,7 +4841,10 @@ class MCPHttpServer:
 
     def start(self) -> None:
         """Start the HTTP server in a daemon thread."""
+        if self._httpd is not None:
+            return
         self._httpd = _ThreadedHTTPServer((self._host, self._port), _MCPHandler)
+        self._port = self._httpd.server_port
         self._httpd.mcp_auth_token = self.auth_token
         self._httpd.mcp_bridge = self._bridge
         self._httpd.mcp_server_name = self._server_name
