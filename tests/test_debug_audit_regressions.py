@@ -133,7 +133,9 @@ def test_scan_skill_checks_size_before_reading_bytes(srv, tmp_path, monkeypatch)
 
     def fail_on_big(self):
         if self == big:
-            raise AssertionError("read_bytes must not be called on oversized skill file")
+            raise AssertionError(
+                "read_bytes must not be called on oversized skill file"
+            )
         return real_read_bytes(self)
 
     monkeypatch.setattr(Path, "read_bytes", fail_on_big)
@@ -222,7 +224,9 @@ def test_modern_protocol_routing_and_session_header(srv):
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_in_package_refuses_unc_and_absolute_before_resolve(bridge_mod, tmp_path):
+def test_resolve_in_package_refuses_unc_and_absolute_before_resolve(
+    bridge_mod, tmp_path
+):
     with pytest.raises(ValueError, match="Network"):
         bridge_mod._resolve_in_package(tmp_path, r"\\attacker.example\share\file.py")
     with pytest.raises(ValueError, match="outside"):

@@ -387,7 +387,9 @@ def _set_bond_colors(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
     if raw_bond is not None and not isinstance(raw_bond, dict):
         raise ValueError("'bond_colors' must be a dict mapping bond index to color.")
     if raw_pair is not None and not isinstance(raw_pair, dict):
-        raise ValueError("'atom_pair_colors' must be a dict mapping atom pair to color.")
+        raise ValueError(
+            "'atom_pair_colors' must be a dict mapping atom pair to color."
+        )
     bond_colors = raw_bond or {}
     pair_colors = raw_pair or {}
     if not bond_colors and not pair_colors:
@@ -1464,7 +1466,9 @@ def _request_read_folder(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
     if not _ask_user(ctx, "MCP Server: allow read access?", text):
         return {"added": False, "declined": True, "read_roots": _read_roots(ctx)}
     roots = _read_roots(ctx)
-    if not any(os.path.normcase(os.path.realpath(r)) == os.path.normcase(target) for r in roots):
+    if not any(
+        os.path.normcase(os.path.realpath(r)) == os.path.normcase(target) for r in roots
+    ):
         roots.append(target)
         ctx.set_setting("file_io_read_roots", roots)
     ctx.show_status_message(f"MCP read-only folder added: {target}", 5000)
@@ -1955,9 +1959,8 @@ def _dihedral_deg(
     b1 = [x / n1 for x in b1]
     v = _sub(b0, [_dot(b0, b1) * x for x in b1])
     w = _sub(b2, [_dot(b2, b1) * x for x in b1])
-    if (
-        _dot(v, v) <= 1e-12 * max(_dot(b0, b0), 1.0)
-        or _dot(w, w) <= 1e-12 * max(_dot(b2, b2), 1.0)
+    if _dot(v, v) <= 1e-12 * max(_dot(b0, b0), 1.0) or _dot(w, w) <= 1e-12 * max(
+        _dot(b2, b2), 1.0
     ):
         raise ValueError("Dihedral undefined: three atoms are collinear")
     return math.degrees(math.atan2(_dot(_cross(b1, v), w), _dot(v, w)))
@@ -3006,9 +3009,7 @@ def _asks_user_itself(ctx: Any, operation: str) -> bool:
         return False
 
 
-def _start_modal_watch(
-    operation: str, c: dict[str, Any], parent: Any = None
-) -> Any:
+def _start_modal_watch(operation: str, c: dict[str, Any], parent: Any = None) -> Any:
     """Answer the waiting caller with an error if *operation* opens a modal
     dialog.
 
