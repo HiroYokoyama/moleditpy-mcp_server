@@ -31,8 +31,10 @@ All tests run headlessly. `tests/conftest.py` mocks PySide6, RDKit, pyvista, and
 | Module | Role |
 |---|---|
 | `mcp_server/__init__.py` | Plugin entry point — `initialize(context)`, `MCPServerPlugin` lifecycle (start/stop) |
-| `mcp_server/bridge.py` | `MCPBridge` — routes MCP tool calls to MoleditPy operations via `PluginContext`; all tool handlers live here |
-| `mcp_server/server.py` | `MCPHttpServer` — Streamable HTTP transport (stdlib `http.server`) on a daemon thread; speaks both the 2026-07-28 stateless protocol and the `initialize` handshake era, selected by `protocol_mode` |
+| `mcp_server/bridge.py` | `MCPBridge` — runs named host operations (`execute_operation`) on the Qt main thread via `PluginContext`; `bridge.call()` blocks the HTTP thread until the result is back |
+| `mcp_server/server.py` | `MCPHttpServer` — Streamable HTTP transport (stdlib `http.server`) on a daemon thread; speaks both the 2026-07-28 stateless protocol and the `initialize` handshake era, selected by `protocol_mode`. Tool calls go through `dispatch_tool`, which validates boolean arguments and looks the tool up in `_TOOL_HANDLERS`: one `_tool_<name>(bridge, name, arguments)` function per tool. A new tool needs its schema in `_TOOLS`, a handler and a table entry |
+| `mcp_server/recovery.py` | Document reset and app restart for a stale session, each taking a project snapshot first and refusing while a modal dialog is open |
+| `mcp_server/settings.py` | `SettingsContext` — the plugin-local `settings.json` (see Key Settings) |
 | `mcp_server/ui.py` | `MCPStatusDialog` — Qt settings dialog (port, auto-start, file I/O base dir) |
 
 The plugin follows the standard MoleditPy plugin contract: `initialize(context: PluginContext)` registers menu items and delegates host operations through `PluginContext`. A `SettingsContext` adapter
