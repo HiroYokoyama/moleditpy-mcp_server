@@ -2496,9 +2496,7 @@ def _slice_lines(text: str, start_line: Any, end_line: Any) -> str:
     if not lines:
         if first == 1 and (end_line is None or end_line >= 0):
             return "[lines 0-0 of 0]\n"
-        raise ValueError(
-            f"start_line {first} is past the end of the file (0 lines)."
-        )
+        raise ValueError(f"start_line {first} is past the end of the file (0 lines).")
     last = len(lines) if end_line is None else min(len(lines), end_line)
     if first > len(lines):
         raise ValueError(
@@ -2784,6 +2782,1219 @@ def _dispatch_merged(
     return None
 
 
+# ---------------------------------------------------------------------------
+# Tool handlers: one function per tool (or per group sharing one body)
+# ---------------------------------------------------------------------------
+
+
+def _tool_get_current_molecule(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> Any:
+    """Handle the get_current_molecule tool."""
+    info = bridge.call("get_molecule_info")
+    if not info["loaded"]:
+        return _tool_ok("No molecule is currently loaded in MoleditPy.")
+    text = (
+        f"SMILES: {info['smiles'] if info['smiles'] is not None else '(not available)'}\n"
+        f"Formula: {info['formula']}\n"
+        f"Molecular Weight: {info['molecular_weight']:.4f} g/mol\n"
+        f"Atoms: {info['num_atoms']}\n"
+        f"Bonds: {info['num_bonds']}\n"
+        f"3D coordinates: "
+        f"{'available' if info['has_3d_coords'] else 'not available'}"
+    )
+    if info.get("note"):
+        text += f"\nNote: {info['note']}"
+    return _tool_ok(text)
+
+
+def _tool_get_molecule_xyz(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the get_molecule_xyz tool."""
+    data = bridge.call("get_xyz_block")
+    if not data["has_data"]:
+        return _tool_ok(
+            "No 3D coordinates available. "
+            "Use trigger_3d_conversion first, or load XYZ data via show_xyz_in_viewer."
+        )
+    return _tool_ok(data["xyz_block"])
+
+
+def _tool_get_atom_properties(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the get_atom_properties tool."""
+    indices = arguments.get("atom_indices") or []
+    data = bridge.call("get_atom_properties", {"atom_indices": indices})
+    if not data["atoms"]:
+        return _tool_ok("No molecule loaded or no atoms found.")
+    lines = [f"Atom properties ({len(data['atoms'])} atom(s)):"]
+    for a in data["atoms"]:
+        lines.append(
+            f"  [{a['index']}] {a['symbol']} "
+            f"Z={a['atomic_num']} "
+            f"charge={a['formal_charge']} "
+            f"hybridization={a['hybridization']} "
+            f"nHs={a['total_hs']} "
+            f"radical_e={a['num_radical_electrons']}"
+        )
+    return _tool_ok("\n".join(lines))
+
+
+def _tool_get_bond_info(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the get_bond_info tool."""
+    data = bridge.call("get_bond_info")
+    if not data["bonds"]:
+        return _tool_ok("No molecule loaded or molecule has no bonds.")
+    lines = [f"Bond table ({len(data['bonds'])} bond(s)):"]
+    for b in data["bonds"]:
+        lines.append(
+            f"  bond {b['index']}: "
+            f"atom {b['atom1']} — atom {b['atom2']}  {b['bond_type']}"
+        )
+    return _tool_ok("\n".join(lines))
+
+
+def _tool_get_selected_atoms(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the get_selected_atoms tool."""
+    data = bridge.call("get_selected_atoms")
+    if data["count"] == 0:
+        return _tool_ok("No atoms are currently selected.")
+    lines = [f"Selected {data['count']} atom(s):"]
+    for atom in data["selected_atoms"]:
+        lines.append(
+            f"  Index {atom['index']}: {atom['symbol']} (Z={atom['atomic_num']})"
+        )
+    return _tool_ok("\n".join(lines))
+
+
+def _tool_load_molecule_from_smiles(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> Any:
+    """Handle the load_molecule_from_smiles tool."""
+    smiles = _str_arg(arguments, "smiles")
+    if not smiles:
+        return _tool_err("'smiles' argument is required.")
+    bridge.call(
+        "load_smiles",
+        {"smiles": smiles, "clear": arguments.get("clear", True)},
+    )
+    return _tool_ok(f"Molecule loaded from SMILES: {smiles}")
+
+
+def _tool_load_from_mol_block(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the load_from_mol_block tool."""
+    # rstrip only: the first line (the title) may be blank.
+    mol_block = _text_arg(arguments.get("mol_block", "")).rstrip()
+    if not mol_block.strip():
+        return _tool_err("'mol_block' argument is required.")
+    result = bridge.call(
+        "load_mol_block",
+        {"mol_block": mol_block, "clear": arguments.get("clear", True)},
+    )
+    if result["success"]:
+        return _tool_ok("Molecule loaded from MOL block.")
+    return _tool_err("Failed to parse MOL block. Check the format.")
+
+
+def _tool_show_xyz_in_viewer(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the show_xyz_in_viewer tool."""
+    xyz_text = _text_arg(arguments.get("xyz_text", "")).strip()
+    source_name = arguments.get("source_name", "MCP input")
+    if not xyz_text:
+        return _tool_err("'xyz_text' argument is required.")
+    return _show_xyz(bridge, xyz_text, source_name, arguments)
+
+
+def _tool_load_xyz_file(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the load_xyz_file tool."""
+    user_path = _str_arg(arguments, "path")
+    if not user_path:
+        return _tool_err("'path' argument is required.")
+    xyz_text = _read_sandbox_text(bridge, user_path)
+    return _show_xyz(bridge, xyz_text, user_path, arguments)
+
+
+def _tool_trigger_3d_conversion(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> Any:
+    """Handle the trigger_3d_conversion tool."""
+    # The RDKit fallback (ETKDG embed + MMFF optimize) runs in-thread
+    # and can exceed the default 10 s on larger molecules.
+    started = bridge.call("trigger_3d_conversion", timeout=60.0)
+    if not (isinstance(started, dict) and started.get("async")):
+        return _tool_ok(
+            "3D conversion finished. "
+            "Use get_molecule_xyz to retrieve the generated coordinates."
+        )
+    if arguments.get("wait", True) is False:
+        return _tool_ok(
+            "3D conversion started in the background; poll "
+            "get_current_molecule until 3D coordinates are available."
+        )
+    return _wait_for_3d_conversion(bridge, arguments)
+
+
+def _tool_get_molecule_image(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the get_molecule_image tool."""
+    data = bridge.call("get_molecule_image", _image_call_args(arguments))
+    return _tool_image(
+        data["image_base64"],
+        data["mime_type"],
+        caption=f"{data['view'].upper()} view, {data['width']}x{data['height']}",
+    )
+
+
+def _tool_save_molecule_image(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the save_molecule_image tool."""
+    user_path = _str_arg(arguments, "path")
+    if not user_path:
+        return _tool_err("'path' argument is required.")
+    base_dir, _ = _get_sandbox(bridge)
+    target = _resolve_safe_path(user_path, base_dir)
+    if target.suffix.lower() != ".png":
+        return _tool_err(
+            "save_molecule_image writes PNG only: the path must end in '.png'."
+        )
+    if target.exists() and not bool(arguments.get("overwrite", False)):
+        return _tool_err(
+            f"{user_path!r} already exists. Pass overwrite=true to replace it."
+        )
+    data = bridge.call("get_molecule_image", _image_call_args(arguments))
+    png = base64.b64decode(data["image_base64"])
+    _write_sandbox_file(target, png, arguments.get("overwrite", False))
+    return _tool_ok(
+        f"Saved {data['view'].upper()} view ({data['width']}x{data['height']}) "
+        f"to {user_path} ({len(png):,} bytes)"
+    )
+
+
+def _tool_get_3d_camera(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the get_3d_camera tool."""
+    return _tool_ok(json.dumps(bridge.call("get_3d_camera")))
+
+
+def _tool_set_3d_camera(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the set_3d_camera tool."""
+    keys = (
+        "position",
+        "direction",
+        "focal_point",
+        "view_up",
+        "fit",
+        "zoom",
+        "direction_atoms",
+        "plane_atoms",
+        "focal_atoms",
+        "parallel_projection",
+    )
+    cam_args = {k: arguments[k] for k in keys if arguments.get(k) is not None}
+    return _tool_ok("Camera set: " + json.dumps(bridge.call("set_3d_camera", cam_args)))
+
+
+def _tool_measure_geometry(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the measure_geometry tool."""
+    data = bridge.call("measure_geometry", {"atoms": arguments.get("atoms")})
+    lines = []
+    for m in data["measurements"]:
+        label = "-".join(f"{s}{i}" for s, i in zip(m["symbols"], m["atoms"]))
+        unit = " A" if m["type"] == "distance" else " deg"
+        lines.append(f"{m['type']:<8} {label}: {m['value']:.4f}{unit}")
+    return _tool_ok("\n".join(lines))
+
+
+def _tool_compare_structures(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the compare_structures tool."""
+    xyz_text = _text_arg(arguments.get("xyz_text", "")).strip()
+    user_path = _str_arg(arguments, "path")
+    if bool(xyz_text) == bool(user_path):
+        return _tool_err("Pass exactly one of 'xyz_text' or 'path'.")
+    if user_path:
+        xyz_text = _read_sandbox_text(bridge, user_path)
+    cmp_args: dict[str, Any] = {"xyz_text": xyz_text}
+    for key in (
+        "frame",
+        "align",
+        "heavy_atoms_only",
+        "overlay",
+        "overlay_color",
+        "current_color",
+    ):
+        if arguments.get(key) is not None:
+            cmp_args[key] = arguments[key]
+    data = bridge.call("compare_structures", cmp_args)
+    lines = [
+        f"RMSD: {data['rmsd']:.4f} A over {data['atoms_used']} atoms "
+        f"({'aligned' if data['aligned'] else 'not aligned'})",
+        "Largest deviations:",
+    ]
+    lines += [
+        f"  {d['symbol']}{d['index']}: {d['deviation']:.4f} A"
+        for d in data["largest_deviations"]
+    ]
+    if data.get("overlay"):
+        lines.append(
+            "Overlay drawn: stick style, carbons colored per structure "
+            "(compare_structures with clear_overlay=true removes it and restores the view)."
+        )
+    return _tool_ok("\n".join(lines))
+
+
+def _tool_set_3d_style(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the set_3d_style tool."""
+    data = bridge.call("set_3d_style", {"style": arguments.get("style")})
+    return _tool_ok(
+        f"3D style: {data['style']} (was {data.get('previous') or 'unknown'})."
+    )
+
+
+def _tool_edit_bonds(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the edit_bonds tool."""
+    bond_args = {
+        k: arguments[k]
+        for k in ("add", "remove", "bond_type")
+        if arguments.get(k) is not None
+    }
+    data = bridge.call("edit_bonds", bond_args)
+    if not data.get("changed"):
+        return _tool_ok(
+            "No change. Skipped: "
+            + "; ".join(
+                f"{sk['atoms'][0]}-{sk['atoms'][1]} ({sk['reason']})"
+                for sk in data["skipped"]
+            )
+        )
+    parts = []
+    if data["added"]:
+        parts.append("Added: " + ", ".join(f"{i}-{j}" for i, j in data["added"]))
+    if data["removed"]:
+        parts.append("Removed: " + ", ".join(f"{i}-{j}" for i, j in data["removed"]))
+    if data["skipped"]:
+        parts.append(
+            "Skipped: "
+            + "; ".join(
+                f"{sk['atoms'][0]}-{sk['atoms'][1]} ({sk['reason']})"
+                for sk in data["skipped"]
+            )
+        )
+    parts.append(f"{data['num_bonds']} bonds now (undo step recorded).")
+    if not data.get("sanitized"):
+        parts.append(
+            "Not sanitized: the result breaks normal valence rules, "
+            "so SMILES-based tools may not work on it."
+        )
+    return _tool_ok("\n".join(parts))
+
+
+def _tool_request_read_folder(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the request_read_folder tool."""
+    folder = _str_arg(arguments, "path")
+    if not folder:
+        return _tool_err("'path' argument is required.")
+    # The user answers a dialog: allow minutes, not the default 10 s.
+    data = bridge.call(
+        "request_read_folder",
+        {"path": folder, "reason": _str_arg(arguments, "reason", "")},
+        timeout=APPROVAL_WAIT_SECONDS,
+    )
+    roots = ", ".join(data.get("read_roots", [])) or "(none)"
+    if data.get("already_readable"):
+        return _tool_ok(
+            f"{folder} is already readable (inside the base directory "
+            f"or an approved folder). Read-only folders: {roots}"
+        )
+    if data.get("declined"):
+        return _tool_err(
+            f"The user declined read access to {folder}. Do not ask again "
+            "for this folder; work inside the base directory instead."
+        )
+    return _tool_ok(f"Read-only access granted. Read-only folders: {roots}")
+
+
+def _tool_clear_overlay(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the clear_overlay tool."""
+    data = bridge.call("clear_overlay")
+    text = f"Overlay cleared ({data['removed']} actors removed)."
+    if data.get("restored_style"):
+        text += f" 3D style restored to {data['restored_style']}."
+    return _tool_ok(text)
+
+
+# ------------------------------------------------------------------
+# Molecule manipulation (direct RDKit access)
+# ------------------------------------------------------------------
+
+
+def _tool_get_molecule_descriptors(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> Any:
+    """Handle the get_molecule_descriptors tool."""
+    data = bridge.call("get_molecule_descriptors")
+    if not data["loaded"]:
+        return _tool_ok("No molecule is currently loaded in MoleditPy.")
+    lines = [
+        f"Canonical SMILES: {data['canonical_smiles']}",
+        f"Formula: {data['formula']}",
+        f"Molecular Weight: {data['molecular_weight']:.4f} g/mol",
+        f"Exact Mass: {data['exact_mass']:.4f}",
+        f"LogP (Crippen): {data['logp']:.4f}",
+        f"TPSA: {data['tpsa']:.4f}",
+        f"Formal Charge: {data['formal_charge']}",
+        f"H-Bond Donors: {data['num_h_donors']}",
+        f"H-Bond Acceptors: {data['num_h_acceptors']}",
+        f"Rotatable Bonds: {data['num_rotatable_bonds']}",
+        f"Rings: {data['num_rings']} ({data['num_aromatic_rings']} aromatic)",
+        f"Atoms: {data['num_atoms']} ({data['num_heavy_atoms']} heavy)",
+        f"Bonds: {data['num_bonds']}",
+    ]
+    return _tool_ok("\n".join(lines))
+
+
+def _tool_add_hydrogens(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the add_hydrogens tool."""
+    result = bridge.call(
+        "add_hydrogens",
+        {"explicit_only": bool(arguments.get("explicit_only", False))},
+    )
+    return _tool_ok(f"Hydrogens added. Molecule now has {result['num_atoms']} atom(s).")
+
+
+def _tool_remove_hydrogens(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the remove_hydrogens tool."""
+    result = bridge.call("remove_hydrogens")
+    return _tool_ok(
+        f"Hydrogens removed. Molecule now has {result['num_atoms']} atom(s)."
+    )
+
+
+def _tool_optimize_geometry(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the optimize_geometry tool."""
+    result = bridge.call(
+        "optimize_geometry",
+        {
+            "force_field": arguments.get("force_field", "mmff"),
+            "max_iters": arguments.get("max_iters", 500),
+        },
+        timeout=60.0,
+    )
+    status = "converged" if result["converged"] else "did not fully converge"
+    return _tool_ok(
+        f"Geometry optimized with {result['force_field'].upper()} ({status})."
+    )
+
+
+def _tool_set_atom_charge(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the set_atom_charge tool."""
+    if "atom_index" not in arguments:
+        return _tool_err("'atom_index' argument is required.")
+    if "charge" not in arguments:
+        return _tool_err("'charge' argument is required.")
+    result = bridge.call(
+        "set_atom_charge",
+        {"atom_index": arguments["atom_index"], "charge": arguments["charge"]},
+    )
+    return _tool_ok(
+        f"Atom {result['atom_index']} formal charge set to {result['charge']}."
+    )
+
+
+def _tool_delete_atoms(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the delete_atoms tool."""
+    atom_indices = arguments.get("atom_indices") or []
+    if not atom_indices:
+        return _tool_err("'atom_indices' argument is required.")
+    result = bridge.call("delete_atoms", {"atom_indices": atom_indices})
+    return _tool_ok(
+        f"Deleted atom(s) {result['deleted']}. "
+        f"{result['remaining_atoms']} atom(s) remain."
+    )
+
+
+def _tool_substructure_search(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the substructure_search tool."""
+    smarts = _str_arg(arguments, "smarts")
+    if not smarts:
+        return _tool_err("'smarts' argument is required.")
+    data = bridge.call(
+        "substructure_search",
+        {
+            "smarts": smarts,
+            "unique_matches": bool(arguments.get("unique_matches", True)),
+        },
+    )
+    if not data["loaded"]:
+        return _tool_ok("No molecule is currently loaded in MoleditPy.")
+    if not data["matches"]:
+        return _tool_ok(f"No matches for SMARTS {smarts!r}.")
+    lines = [f"{data['num_matches']} match(es) for SMARTS {smarts!r}:"]
+    for i, match in enumerate(data["matches"]):
+        lines.append(f"  Match {i}: atom indices {match}")
+    return _tool_ok("\n".join(lines))
+
+
+def _tool_compute_partial_charges(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> Any:
+    """Handle the compute_partial_charges tool."""
+    data = bridge.call(
+        "compute_partial_charges",
+        {"atom_indices": arguments.get("atom_indices") or []},
+    )
+    if not data["charges"]:
+        return _tool_ok("No molecule loaded or no matching atoms found.")
+    lines = ["Gasteiger partial charges:"]
+    for entry in data["charges"]:
+        charge = entry["charge"]
+        shown = "n/a (no Gasteiger parameters)" if charge is None else f"{charge:+.4f}"
+        lines.append(f"  Atom {entry['index']} ({entry['symbol']}): {shown}")
+    return _tool_ok("\n".join(lines))
+
+
+# "highlight_atoms" kept as a hidden alias for pre-1.4.0 clients.
+
+
+def _tool_color_atoms(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the set_cpk_color_override, highlight_atoms tools."""
+    atom_colors = arguments.get("atom_colors")
+    if not atom_colors:
+        return _tool_err("'atom_colors' argument is required.")
+    bridge.call("highlight_atoms", {"atom_colors": atom_colors})
+    return _tool_ok(
+        f"CPK color override set for {len(atom_colors)} atom(s); "
+        "persists across redraws until set_color_override with reset."
+    )
+
+
+def _tool_reset_cpk_color_override(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> Any:
+    """Handle the reset_cpk_color_override tool."""
+    data = bridge.call(
+        "reset_cpk_color_override",
+        {"scope": arguments.get("scope", "all")},
+    )
+    return _tool_ok(
+        f"CPK color overrides cleared: {data['cleared_atoms']} atom(s), "
+        f"{data['cleared_bonds']} bond(s)."
+    )
+
+
+def _tool_clear_canvas(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the clear_canvas tool."""
+    bridge.call("clear_canvas")
+    return _tool_ok("Canvas cleared.")
+
+
+def _tool_get_app_info(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the get_app_info tool."""
+    info = bridge.call("get_app_info")
+    text = (
+        f"Application: {info['app']}\n"
+        f"Version: {info['version']}\n"
+        f"MCP Plugin: {info['mcp_plugin_version']}"
+    )
+    doc = info.get("document") or {}
+    if doc:
+        text += (
+            f"\nDocument: {doc.get('file_path') or '(not saved to a file)'}"
+            + ("; unsaved changes" if doc.get("unsaved") else "")
+            + (f"; view {doc['view'].upper()}" if doc.get("view") else "")
+        )
+    try:
+        text += f"\nPlugin directory: {bridge.call('get_plugin_dir')['plugin_dir']}"
+    except Exception:  # pylint: disable=broad-except
+        text += "\nPlugin directory: (unavailable)"
+    try:
+        cfg = bridge.call("get_file_io_config")
+        roots = ", ".join(cfg.get("read_roots", [])) or "(none)"
+        text += (
+            f"\nFile I/O base directory: {cfg.get('base_dir') or '(not configured)'}"
+            f"\nFile I/O extensions: {', '.join(cfg.get('allowed_extensions', [])) or '(none)'}"
+            f"\nRead-only folders: {roots}"
+        )
+    except Exception:  # pylint: disable=broad-except
+        text += f"\nFile I/O: (unavailable)"
+    stale = info.get("stale_qt_errors") or {}
+    count = stale.get("count", 0)
+    text += f"\nStale Qt object errors since start/reset: {count}"
+    if count:
+        text += " (consider reset_document; restart_app if they persist)"
+        for line in stale.get("recent", []):
+            text += f"\n  {line}"
+    dialogs = info.get("dialogs") or []
+    text += f"\nOpen dialogs: {len(dialogs)}"
+    for d in dialogs:
+        flags = ", ".join(
+            f for f, on in (("modal", d["modal"]), ("error", d["error_dialog"])) if on
+        )
+        text += (
+            f"\n  - {d['title'] or '(untitled)'} [{d['kind']}"
+            + (f"; {flags}" if flags else "")
+            + "]"
+            + (f": {d['text']}" if d.get("text") else "")
+        )
+    if info.get("recovery_snapshot"):
+        text += f"\nRecovery snapshot: {info['recovery_snapshot']}"
+    return _tool_ok(text)
+
+
+def _tool_close_dialogs(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the close_dialogs tool."""
+    title = _str_arg(arguments, "title", "")
+    result = bridge.call(
+        "close_dialogs",
+        {
+            "title": title or None,
+            "include_modeless": bool(arguments.get("include_modeless", False)),
+        },
+    )
+    closed, left = result["closed"], result["still_open"]
+    if not closed and not left:
+        return _tool_ok("No matching dialog was open.")
+    lines = [f"Closed {len(closed)} dialog(s) (rejected):"]
+    lines += [f"- {d['title'] or '(untitled)'} [{d['kind']}]" for d in closed]
+    if left:
+        lines.append(f"{len(left)} did not close:")
+        lines += [f"- {d['title'] or '(untitled)'} [{d['kind']}]" for d in left]
+    return _tool_ok("\n".join(lines))
+
+
+def _tool_reset_document(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the reset_document tool."""
+    result = bridge.call("reset_document", timeout=120.0)
+    lines = [
+        "Document reset: rebuilt from a project snapshot.",
+        f"Snapshot: {result['snapshot']}",
+    ]
+    if result.get("file_path"):
+        lines.append(f"File: {result['file_path']}")
+    lines.append(f"Unsaved changes kept: {bool(result.get('unsaved'))}")
+    if result.get("verified"):
+        lines.append("Verified: the reloaded document matches the snapshot.")
+    else:
+        lines.append(
+            "Warning: the reloaded document differs from the snapshot in "
+            + ", ".join(result.get("mismatch") or ["unknown parts"])
+            + ". Check it with get_current_molecule."
+        )
+    if result.get("stale_errors_cleared"):
+        lines.append(f"Cleared {result['stale_errors_cleared']} stale-object error(s).")
+    if result.get("closed_error_dialogs"):
+        lines.append(f"Closed {result['closed_error_dialogs']} error dialog(s).")
+    lines.append("The undo history now starts here.")
+    return _tool_ok("\n".join(lines))
+
+
+def _tool_restart_app(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the restart_app tool."""
+    result = bridge.call("restart_app", timeout=60.0)
+    return _tool_ok(
+        "MoleditPy restart scheduled. The app closes in a moment and a "
+        f"new process opens the snapshot {result['snapshot']}; this MCP "
+        "server comes back once the old process has released its port. "
+        "Wait a few seconds, then call get_current_molecule to confirm. "
+        "If the app refused to close, it is still running unchanged."
+    )
+
+
+def _tool_run_python(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the run_python tool."""
+    code = _text_arg(arguments.get("code", "")).strip()
+    if not code:
+        return _tool_err("'code' argument is required.")
+    mode = _run_python_mode(bridge)
+    if mode == "off":
+        return _tool_err(
+            "run_python is switched off in MCP Server > Status & "
+            "Settings. Only the user can enable it there; do not retry."
+        )
+    result = bridge.call(
+        "run_python",
+        {"code": code},
+        # "ask" waits for the person at the MoleditPy window.
+        timeout=APPROVAL_WAIT_SECONDS if mode == "ask" else 30.0,
+    )
+    parts: list[str] = []
+    if result.get("stdout"):
+        parts.append(f"stdout:\n{result['stdout']}")
+    if result.get("stderr"):
+        parts.append(f"stderr:\n{result['stderr']}")
+    res_repr = result.get("result", "None")
+    if res_repr != "None":
+        parts.append(f"result: {res_repr}")
+    return _tool_ok("\n".join(parts) or "(no output)")
+
+
+def _tool_load_molecule_by_name(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> Any:
+    """Handle the load_molecule_by_name tool."""
+    mol_name = _str_arg(arguments, "name")
+    if not mol_name:
+        return _tool_err("'name' argument is required.")
+    smiles = _fetch_smiles_by_name(mol_name)
+    bridge.call(
+        "load_smiles",
+        {"smiles": smiles, "clear": arguments.get("clear", True)},
+    )
+    return _tool_ok(f"Loaded {mol_name!r} from PubChem.\nSMILES: {smiles}")
+
+
+def _tool_push_undo_checkpoint(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> Any:
+    """Handle the push_undo_checkpoint tool."""
+    bridge.call("push_undo_checkpoint")
+    return _tool_ok("Undo checkpoint pushed.")
+
+
+def _tool_enter_3d_mode(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the enter_3d_mode tool."""
+    bridge.call("enter_3d_mode")
+    return _tool_ok("Switched to 3D viewer mode.")
+
+
+def _tool_get_mapped_smiles(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the get_mapped_smiles tool."""
+    data = bridge.call("get_mapped_smiles")
+    if not data["loaded"]:
+        return _tool_ok("No molecule is currently loaded in MoleditPy.")
+    legend = "\n".join(
+        f"  atom_index {a['index']}: {a['symbol']} (shown as :{a['map_num']})"
+        for a in data["atoms"]
+    )
+    return _tool_ok(
+        f"Mapped SMILES (atom map number = atom_index + 1):\n"
+        f"{data['mapped_smiles']}\n\n"
+        f"Atom legend:\n{legend}\n\n"
+        "Use the 0-based atom_index values with apply_reaction_smarts, "
+        "set_color_override, and get_atom_properties."
+    )
+
+
+def _tool_apply_reaction_smarts(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> Any:
+    """Handle the apply_reaction_smarts tool."""
+    data = bridge.call(
+        "apply_reaction_smarts",
+        {
+            "reaction_smarts": arguments.get("reaction_smarts", ""),
+            "atom_index": arguments.get("atom_index"),
+            "convert_to_3d": arguments.get("convert_to_3d", True),
+        },
+    )
+    conv_note = (
+        "2D->3D conversion triggered."
+        if data.get("converted_3d")
+        else "3D conversion skipped."
+    )
+    mapped_note = ""
+    if data.get("mapped_smiles"):
+        mapped_note = (
+            f"\nWARNING: atom indices were reassigned — previous "
+            f"atom_index values are no longer valid.\n"
+            f"New mapped SMILES (map number = atom_index + 1):\n"
+            f"{data['mapped_smiles']}"
+        )
+    return _tool_ok(
+        f"Transformation applied.\n"
+        f"Rule: {arguments.get('reaction_smarts')}\n"
+        f"New SMILES: {data['smiles']}\n"
+        f"({data['num_products']} candidate product(s); "
+        f"applied match #{data['selected_product']}) {conv_note}"
+        f"{mapped_note}"
+    )
+
+
+def _tool_exit_3d_mode(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the exit_3d_mode tool."""
+    bridge.call("exit_3d_mode")
+    return _tool_ok("Switched back to 2D editing mode.")
+
+
+def _tool_fit_2d_view(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the fit_2d_view tool."""
+    bridge.call("fit_2d_view")
+    return _tool_ok("2D canvas fitted to molecule.")
+
+
+def _tool_reset_3d_camera(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the reset_3d_camera tool."""
+    bridge.call("reset_3d_camera")
+    return _tool_ok("3D camera reset.")
+
+
+def _tool_refresh_3d_view(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the refresh_3d_view tool."""
+    bridge.call("refresh_3d_view")
+    return _tool_ok("3D view refreshed.")
+
+
+def _tool_check_chemistry(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the check_chemistry tool."""
+    bridge.call("check_chemistry")
+    return _tool_ok("Chemistry validation complete.")
+
+
+def _tool_refresh_ui(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the refresh_ui tool."""
+    bridge.call("refresh_ui")
+    return _tool_ok("UI refreshed.")
+
+
+# "highlight_bonds" kept as a hidden alias for pre-1.4.1 clients.
+
+
+def _tool_color_bonds(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the set_bond_color_override, highlight_bonds tools."""
+    bond_colors = arguments.get("bond_colors")
+    pair_colors = arguments.get("atom_pair_colors")
+    if not bond_colors and not pair_colors:
+        return _tool_err(
+            "Provide 'bond_colors' (bond index → color) and/or "
+            "'atom_pair_colors' ('i-j' atom pair → color)."
+        )
+    data = bridge.call(
+        "highlight_bonds",
+        {"bond_colors": bond_colors, "atom_pair_colors": pair_colors},
+    )
+    return _tool_ok(
+        f"Bond color override set for {data['bonds_colored']} bond(s); "
+        "persists across redraws until set_color_override with reset."
+    )
+
+
+# ------------------------------------------------------------------
+# Plugin authoring helpers (run in server thread — no Qt for fetch/read)
+# ------------------------------------------------------------------
+
+
+def _tool_get_plugin_dev_manual(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> Any:
+    """Handle the get_plugin_dev_manual tool."""
+    manual = _fetch_plugin_dev_manual()
+    return _tool_ok(manual)
+
+
+def _tool_list_app_source_tree(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> Any:
+    """Handle the list_app_source_tree tool."""
+    path = _str_arg(arguments, "path")
+    result = bridge.call("list_app_source_tree", {"path": path})
+    return _tool_ok(result["content"])
+
+
+def _tool_get_app_source(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the get_app_source tool."""
+    path = _str_arg(arguments, "path")
+    if not path:
+        return _tool_err("'path' argument is required.")
+    result = bridge.call("get_app_source", {"path": path})
+    content = result["content"]
+    if result.get("type") != "directory":
+        content = _slice_lines(
+            content, arguments.get("start_line"), arguments.get("end_line")
+        )
+    return _tool_ok(content)
+
+
+def _tool_search_files(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the grep_files, find_files tools."""
+    root = _str_arg(arguments, "root", "app_source")
+    sub_path = _str_arg(arguments, "path")
+    base, start, allowed_exts = _resolve_search_root(bridge, root, sub_path)
+    if name == "find_files":
+        return _tool_ok(
+            run_find(
+                start,
+                base,
+                name_glob=_str_arg(arguments, "pattern", "*"),
+                max_results=arguments.get("max_results", 200),
+                allowed_exts=allowed_exts,
+            )
+        )
+    return _tool_ok(
+        run_grep(
+            start,
+            base,
+            pattern=arguments.get("pattern", ""),
+            name_glob=_str_arg(arguments, "glob", "*.py"),
+            allowed_exts=allowed_exts,
+            ignore_case=bool(arguments.get("ignore_case", False)),
+            fixed_string=bool(arguments.get("fixed_string", False)),
+            context=arguments.get("context", 0),
+            max_matches=arguments.get("max_matches", 100),
+        )
+    )
+
+
+def _tool_get_plugin_dir(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the get_plugin_dir tool."""
+    result = bridge.call("get_plugin_dir")
+    return _tool_ok(
+        f"Plugin directory: {result['plugin_dir']}\n"
+        "Write new plugin files here, then call reload_plugins."
+    )
+
+
+def _tool_reload_plugins(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the reload_plugins tool."""
+    result = bridge.call("reload_plugins")
+    return _tool_ok(f"Plugins reloaded. {result['plugin_count']} plugin(s) found.")
+
+
+def _tool_list_available_plugins(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> Any:
+    """Handle the list_available_plugins tool."""
+    try:
+        with urllib.request.urlopen(_PLUGIN_REGISTRY_URL, timeout=15) as resp:
+            entries = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 — network errors vary widely
+        return _tool_err(f"Could not fetch the plugin registry: {exc}")
+    search = _str_arg(arguments, "search").lower()
+    lines = []
+    for entry in entries:
+        if not entry.get("visible", False):
+            continue
+        pname = entry.get("name", "?")
+        desc = entry.get("description", "")
+        tags = ", ".join(entry.get("tags", []))
+        if search and search not in f"{pname} {desc} {tags}".lower():
+            continue
+        lines.append(
+            f"- {pname} (v{entry.get('version', '?')})"
+            + (f" [{tags}]" if tags else "")
+            + (f"\n    {desc}" if desc else "")
+        )
+    if not lines:
+        return _tool_ok(
+            f"No plugins in the registry match {search!r}."
+            if search
+            else "The plugin registry returned no visible plugins."
+        )
+    header = f"{len(lines)} plugin(s) available in the official registry"
+    if search:
+        header += f" matching {search!r}"
+    return _tool_ok(
+        header
+        + ":\n"
+        + "\n".join(lines)
+        + "\n\nTo install one, call open_plugin_installer and let the "
+        "user pick it in the installer window."
+    )
+
+
+def _tool_open_plugin_installer(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> Any:
+    """Handle the open_plugin_installer tool."""
+    data = bridge.call("open_plugin_installer")
+    if data["found"]:
+        return _tool_ok(
+            "Plugin Installer window opened in MoleditPy. "
+            "Ask the user to select and install the plugin there."
+        )
+    return _tool_err(
+        "The Plugin Installer plugin is not installed in this MoleditPy. "
+        "Manual install: download the plugin from the Plugin Explorer at "
+        "https://hiroyokoyama.github.io/moleditpy-plugins/explorer/ and "
+        "place it in the MoleditPy plugin directory (see get_app_info), "
+        "then call reload_plugins."
+    )
+
+
+# ------------------------------------------------------------------
+# File I/O tools (sandboxed; run in server thread — no Qt needed)
+# ------------------------------------------------------------------
+
+
+def _tool_get_file_io_config(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the get_file_io_config tool."""
+    cfg = bridge.call("get_file_io_config")
+    base_dir = cfg.get("base_dir") or "(not configured)"
+    exts = ", ".join(cfg.get("allowed_extensions", []))
+    roots = "\n".join(f"  {r}" for r in cfg.get("read_roots", [])) or "  (none)"
+    return _tool_ok(
+        f"Base directory: {base_dir}\nAllowed extensions: {exts or '(none)'}\n"
+        f"Read-only folders:\n{roots}"
+    )
+
+
+def _tool_set_file_io_config(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the set_file_io_config tool."""
+    args_inner: dict[str, Any] = {}
+    if "base_dir" in arguments:
+        bd = _str_arg(arguments, "base_dir")
+        if not bd:
+            # Path("") resolves to the process's working directory,
+            # which would silently become the sandbox.
+            return _tool_err("'base_dir' must be a non-empty directory path.")
+        refuse_network_path(bd)
+        p = Path(bd).expanduser().resolve()
+        if not p.is_dir():
+            return _tool_err(
+                f"{bd!r} does not exist or is not a directory. "
+                "Create it first or provide an existing path."
+            )
+        args_inner["base_dir"] = str(p)
+    if "allowed_extensions" in arguments:
+        args_inner["allowed_extensions"] = normalize_extensions(
+            arguments["allowed_extensions"]
+        )
+    if not args_inner:
+        return _tool_err("Provide at least base_dir or allowed_extensions.")
+    # The user approves the change in a dialog: allow minutes.
+    outcome = bridge.call(
+        "set_file_io_config", args_inner, timeout=APPROVAL_WAIT_SECONDS
+    )
+    if isinstance(outcome, dict) and outcome.get("declined"):
+        return _tool_err(
+            "The user declined the file I/O change; nothing was changed. "
+            "Do not retry the same request."
+        )
+    parts = []
+    if "base_dir" in args_inner:
+        parts.append(f"Base directory: {args_inner['base_dir']}")
+    if "allowed_extensions" in args_inner:
+        parts.append(
+            f"Allowed extensions: {', '.join(args_inner['allowed_extensions'])}"
+        )
+    return _tool_ok("File I/O config updated.\n" + "\n".join(parts))
+
+
+def _tool_write_text_file(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the write_text_file tool."""
+    user_path = _str_arg(arguments, "path")
+    if not user_path:
+        return _tool_err("'path' argument is required.")
+    if "content" not in arguments or arguments["content"] is None:
+        return _tool_err("'content' argument is required.")
+    content = _text_arg(arguments["content"])
+    overwrite = bool(arguments.get("overwrite", False))
+    if len(content.encode("utf-8")) > _MAX_FILE_BYTES:
+        return _tool_err(
+            f"Content exceeds the {_MAX_FILE_BYTES // 1024 // 1024} MB limit."
+        )
+    base_dir, allowed_exts = _get_sandbox(bridge)
+    target = _resolve_safe_path(user_path, base_dir)
+    _check_extension(target, allowed_exts)
+    _refuse_own_settings(target)
+    if target.exists() and not overwrite:
+        return _tool_err(
+            f"{user_path!r} already exists. Pass overwrite=true to replace it."
+        )
+    _write_sandbox_file(target, content, overwrite)
+    size = target.stat().st_size
+    return _tool_ok(f"Written: {user_path} ({size:,} bytes)")
+
+
+def _tool_write_file_with_xyz_block(
+    bridge: Any, name: str, arguments: dict[str, Any]
+) -> Any:
+    """Handle the write_file_with_xyz_block tool."""
+    user_path = _str_arg(arguments, "path")
+    if not user_path:
+        return _tool_err("'path' argument is required.")
+    overwrite = bool(arguments.get("overwrite", False))
+    base_dir, allowed_exts = _get_sandbox(bridge)
+    target = _resolve_safe_path(user_path, base_dir)
+    _check_extension(target, allowed_exts)
+    _refuse_own_settings(target)
+    if target.exists() and not overwrite:
+        return _tool_err(
+            f"{user_path!r} already exists. Pass overwrite=true to replace it."
+        )
+
+    data = bridge.call("get_xyz_atoms")
+    if not data["has_data"]:
+        return _tool_err(
+            "No 3D coordinates available. "
+            "Use trigger_3d_conversion first, or load XYZ data via show_xyz_in_viewer."
+        )
+    block = format_xyz_block(
+        data["atoms"],
+        element_style=arguments.get("element_style", "symbol"),
+        atom_order=arguments.get("atom_order"),
+        precision=arguments.get("precision", 6),
+    )
+    n_atoms = (
+        len(arguments["atom_order"])
+        if arguments.get("atom_order") is not None
+        else len(data["atoms"])
+    )
+
+    parts = []
+    if bool(arguments.get("xyz_header", False)):
+        comment = arguments.get("comment", "")
+        if not isinstance(comment, str) or "\n" in comment or "\r" in comment:
+            raise ValueError("'comment' must be a single line of text.")
+        parts.append(f"{n_atoms}\n{comment}\n")
+    header = _text_arg(arguments.get("header", ""))
+    if header:
+        parts.append(header if header.endswith("\n") else header + "\n")
+    parts.append(block + "\n")
+    footer = _text_arg(arguments.get("footer", ""))
+    if footer:
+        parts.append(footer if footer.endswith("\n") else footer + "\n")
+    content = "".join(parts)
+
+    if len(content.encode("utf-8")) > _MAX_FILE_BYTES:
+        return _tool_err(
+            f"Content exceeds the {_MAX_FILE_BYTES // 1024 // 1024} MB limit."
+        )
+    _write_sandbox_file(target, content, overwrite)
+    size = target.stat().st_size
+    return _tool_ok(
+        f"Written: {user_path} ({size:,} bytes, {n_atoms} atom(s) in coordinate block)"
+    )
+
+
+def _tool_read_text_file(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the read_text_file tool."""
+    user_path = _str_arg(arguments, "path")
+    if not user_path:
+        return _tool_err("'path' argument is required.")
+    target, allowed_exts = _resolve_read_path(bridge, user_path)
+    _check_extension(target, allowed_exts)
+    if not target.exists():
+        return _tool_err(f"{user_path!r} does not exist.")
+    if not target.is_file():
+        return _tool_err(f"{user_path!r} is not a file.")
+    size = target.stat().st_size
+    if size > _MAX_FILE_BYTES:
+        return _tool_err(
+            f"File is {size:,} bytes, exceeding the "
+            f"{_MAX_FILE_BYTES // 1024 // 1024} MB read limit."
+        )
+    return _tool_ok(
+        _slice_lines(
+            target.read_text(encoding="utf-8"),
+            arguments.get("start_line"),
+            arguments.get("end_line"),
+        )
+    )
+
+
+def _tool_list_directory(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the list_directory tool."""
+    user_path = _str_arg(arguments, "path", ".")
+    target, _ = _resolve_read_path(bridge, user_path)
+    if not target.exists():
+        return _tool_err(f"{user_path!r} does not exist.")
+    if not target.is_dir():
+        return _tool_err(f"{user_path!r} is not a directory.")
+    entries = sorted(target.iterdir(), key=lambda p: (p.is_file(), p.name))
+    dirs = [e for e in entries if e.is_dir()]
+    files = [e for e in entries if e.is_file()]
+    lines = [f"Directory: {target}"]
+    if dirs:
+        lines.append("Subdirectories:")
+        for d in dirs:
+            lines.append(f"  {d.name}/")
+    if files:
+        lines.append("Files:")
+        for f in files:
+            try:
+                fsize = f"{f.stat().st_size:,} bytes"
+            except OSError:
+                fsize = "size unavailable"
+            lines.append(f"  {f.name}  ({fsize})")
+    if not dirs and not files:
+        lines.append("(empty)")
+    return _tool_ok("\n".join(lines))
+
+
+def _tool_delete_file(bridge: Any, name: str, arguments: dict[str, Any]) -> Any:
+    """Handle the delete_file tool."""
+    user_path = _str_arg(arguments, "path")
+    confirm = arguments.get("confirm", False)
+    if not user_path:
+        return _tool_err("'path' argument is required.")
+    if not confirm:
+        return _tool_err("Deletion is irreversible. Pass confirm=true to proceed.")
+    base_dir, allowed_exts = _get_sandbox(bridge)
+    target = _resolve_safe_path(user_path, base_dir)
+    _check_extension(target, allowed_exts)
+    _refuse_own_settings(target)
+    if not target.exists():
+        return _tool_err(f"{user_path!r} does not exist.")
+    if not target.is_file():
+        return _tool_err(f"{user_path!r} is not a regular file.")
+    target.unlink()
+    return _tool_ok(f"Deleted: {user_path}")
+
+
+_TOOL_HANDLERS: dict[str, Any] = {
+    "get_current_molecule": _tool_get_current_molecule,
+    "get_molecule_xyz": _tool_get_molecule_xyz,
+    "get_atom_properties": _tool_get_atom_properties,
+    "get_bond_info": _tool_get_bond_info,
+    "get_selected_atoms": _tool_get_selected_atoms,
+    "load_molecule_from_smiles": _tool_load_molecule_from_smiles,
+    "load_from_mol_block": _tool_load_from_mol_block,
+    "show_xyz_in_viewer": _tool_show_xyz_in_viewer,
+    "load_xyz_file": _tool_load_xyz_file,
+    "trigger_3d_conversion": _tool_trigger_3d_conversion,
+    "get_molecule_image": _tool_get_molecule_image,
+    "save_molecule_image": _tool_save_molecule_image,
+    "get_3d_camera": _tool_get_3d_camera,
+    "set_3d_camera": _tool_set_3d_camera,
+    "measure_geometry": _tool_measure_geometry,
+    "compare_structures": _tool_compare_structures,
+    "set_3d_style": _tool_set_3d_style,
+    "edit_bonds": _tool_edit_bonds,
+    "request_read_folder": _tool_request_read_folder,
+    "clear_overlay": _tool_clear_overlay,
+    "get_molecule_descriptors": _tool_get_molecule_descriptors,
+    "add_hydrogens": _tool_add_hydrogens,
+    "remove_hydrogens": _tool_remove_hydrogens,
+    "optimize_geometry": _tool_optimize_geometry,
+    "set_atom_charge": _tool_set_atom_charge,
+    "delete_atoms": _tool_delete_atoms,
+    "substructure_search": _tool_substructure_search,
+    "compute_partial_charges": _tool_compute_partial_charges,
+    "set_cpk_color_override": _tool_color_atoms,
+    "highlight_atoms": _tool_color_atoms,
+    "reset_cpk_color_override": _tool_reset_cpk_color_override,
+    "clear_canvas": _tool_clear_canvas,
+    "get_app_info": _tool_get_app_info,
+    "close_dialogs": _tool_close_dialogs,
+    "reset_document": _tool_reset_document,
+    "restart_app": _tool_restart_app,
+    "run_python": _tool_run_python,
+    "load_molecule_by_name": _tool_load_molecule_by_name,
+    "push_undo_checkpoint": _tool_push_undo_checkpoint,
+    "enter_3d_mode": _tool_enter_3d_mode,
+    "get_mapped_smiles": _tool_get_mapped_smiles,
+    "apply_reaction_smarts": _tool_apply_reaction_smarts,
+    "exit_3d_mode": _tool_exit_3d_mode,
+    "fit_2d_view": _tool_fit_2d_view,
+    "reset_3d_camera": _tool_reset_3d_camera,
+    "refresh_3d_view": _tool_refresh_3d_view,
+    "check_chemistry": _tool_check_chemistry,
+    "refresh_ui": _tool_refresh_ui,
+    "set_bond_color_override": _tool_color_bonds,
+    "highlight_bonds": _tool_color_bonds,
+    "get_plugin_dev_manual": _tool_get_plugin_dev_manual,
+    "list_app_source_tree": _tool_list_app_source_tree,
+    "get_app_source": _tool_get_app_source,
+    "grep_files": _tool_search_files,
+    "find_files": _tool_search_files,
+    "get_plugin_dir": _tool_get_plugin_dir,
+    "reload_plugins": _tool_reload_plugins,
+    "list_available_plugins": _tool_list_available_plugins,
+    "open_plugin_installer": _tool_open_plugin_installer,
+    "get_file_io_config": _tool_get_file_io_config,
+    "set_file_io_config": _tool_set_file_io_config,
+    "write_text_file": _tool_write_text_file,
+    "write_file_with_xyz_block": _tool_write_file_with_xyz_block,
+    "read_text_file": _tool_read_text_file,
+    "list_directory": _tool_list_directory,
+    "delete_file": _tool_delete_file,
+}
+
+
 def dispatch_tool(
     bridge: Any,
     name: str,
@@ -2808,1008 +4019,10 @@ def dispatch_tool(
         merged = _dispatch_merged(bridge, name, arguments)
         if merged is not None:
             return merged
-        if name == "get_current_molecule":
-            info = bridge.call("get_molecule_info")
-            if not info["loaded"]:
-                return _tool_ok("No molecule is currently loaded in MoleditPy.")
-            text = (
-                f"SMILES: {info['smiles'] if info['smiles'] is not None else '(not available)'}\n"
-                f"Formula: {info['formula']}\n"
-                f"Molecular Weight: {info['molecular_weight']:.4f} g/mol\n"
-                f"Atoms: {info['num_atoms']}\n"
-                f"Bonds: {info['num_bonds']}\n"
-                f"3D coordinates: "
-                f"{'available' if info['has_3d_coords'] else 'not available'}"
-            )
-            if info.get("note"):
-                text += f"\nNote: {info['note']}"
-            return _tool_ok(text)
-
-        if name == "get_molecule_xyz":
-            data = bridge.call("get_xyz_block")
-            if not data["has_data"]:
-                return _tool_ok(
-                    "No 3D coordinates available. "
-                    "Use trigger_3d_conversion first, or load XYZ data via show_xyz_in_viewer."
-                )
-            return _tool_ok(data["xyz_block"])
-
-        if name == "get_atom_properties":
-            indices = arguments.get("atom_indices") or []
-            data = bridge.call("get_atom_properties", {"atom_indices": indices})
-            if not data["atoms"]:
-                return _tool_ok("No molecule loaded or no atoms found.")
-            lines = [f"Atom properties ({len(data['atoms'])} atom(s)):"]
-            for a in data["atoms"]:
-                lines.append(
-                    f"  [{a['index']}] {a['symbol']} "
-                    f"Z={a['atomic_num']} "
-                    f"charge={a['formal_charge']} "
-                    f"hybridization={a['hybridization']} "
-                    f"nHs={a['total_hs']} "
-                    f"radical_e={a['num_radical_electrons']}"
-                )
-            return _tool_ok("\n".join(lines))
-
-        if name == "get_bond_info":
-            data = bridge.call("get_bond_info")
-            if not data["bonds"]:
-                return _tool_ok("No molecule loaded or molecule has no bonds.")
-            lines = [f"Bond table ({len(data['bonds'])} bond(s)):"]
-            for b in data["bonds"]:
-                lines.append(
-                    f"  bond {b['index']}: "
-                    f"atom {b['atom1']} — atom {b['atom2']}  {b['bond_type']}"
-                )
-            return _tool_ok("\n".join(lines))
-
-        if name == "get_selected_atoms":
-            data = bridge.call("get_selected_atoms")
-            if data["count"] == 0:
-                return _tool_ok("No atoms are currently selected.")
-            lines = [f"Selected {data['count']} atom(s):"]
-            for atom in data["selected_atoms"]:
-                lines.append(
-                    f"  Index {atom['index']}: {atom['symbol']} "
-                    f"(Z={atom['atomic_num']})"
-                )
-            return _tool_ok("\n".join(lines))
-
-        if name == "load_molecule_from_smiles":
-            smiles = _str_arg(arguments, "smiles")
-            if not smiles:
-                return _tool_err("'smiles' argument is required.")
-            bridge.call(
-                "load_smiles",
-                {"smiles": smiles, "clear": arguments.get("clear", True)},
-            )
-            return _tool_ok(f"Molecule loaded from SMILES: {smiles}")
-
-        if name == "load_from_mol_block":
-            # rstrip only: the first line (the title) may be blank.
-            mol_block = _text_arg(arguments.get("mol_block", "")).rstrip()
-            if not mol_block.strip():
-                return _tool_err("'mol_block' argument is required.")
-            result = bridge.call(
-                "load_mol_block",
-                {"mol_block": mol_block, "clear": arguments.get("clear", True)},
-            )
-            if result["success"]:
-                return _tool_ok("Molecule loaded from MOL block.")
-            return _tool_err("Failed to parse MOL block. Check the format.")
-
-        if name == "show_xyz_in_viewer":
-            xyz_text = _text_arg(arguments.get("xyz_text", "")).strip()
-            source_name = arguments.get("source_name", "MCP input")
-            if not xyz_text:
-                return _tool_err("'xyz_text' argument is required.")
-            return _show_xyz(bridge, xyz_text, source_name, arguments)
-
-        if name == "load_xyz_file":
-            user_path = _str_arg(arguments, "path")
-            if not user_path:
-                return _tool_err("'path' argument is required.")
-            xyz_text = _read_sandbox_text(bridge, user_path)
-            return _show_xyz(bridge, xyz_text, user_path, arguments)
-
-        if name == "trigger_3d_conversion":
-            # The RDKit fallback (ETKDG embed + MMFF optimize) runs in-thread
-            # and can exceed the default 10 s on larger molecules.
-            started = bridge.call("trigger_3d_conversion", timeout=60.0)
-            if not (isinstance(started, dict) and started.get("async")):
-                return _tool_ok(
-                    "3D conversion finished. "
-                    "Use get_molecule_xyz to retrieve the generated coordinates."
-                )
-            if arguments.get("wait", True) is False:
-                return _tool_ok(
-                    "3D conversion started in the background; poll "
-                    "get_current_molecule until 3D coordinates are available."
-                )
-            return _wait_for_3d_conversion(bridge, arguments)
-
-        if name == "get_molecule_image":
-            data = bridge.call("get_molecule_image", _image_call_args(arguments))
-            return _tool_image(
-                data["image_base64"],
-                data["mime_type"],
-                caption=f"{data['view'].upper()} view, {data['width']}x{data['height']}",
-            )
-
-        if name == "save_molecule_image":
-            user_path = _str_arg(arguments, "path")
-            if not user_path:
-                return _tool_err("'path' argument is required.")
-            base_dir, _ = _get_sandbox(bridge)
-            target = _resolve_safe_path(user_path, base_dir)
-            if target.suffix.lower() != ".png":
-                return _tool_err(
-                    "save_molecule_image writes PNG only: the path must end in '.png'."
-                )
-            if target.exists() and not bool(arguments.get("overwrite", False)):
-                return _tool_err(
-                    f"{user_path!r} already exists. Pass overwrite=true to replace it."
-                )
-            data = bridge.call("get_molecule_image", _image_call_args(arguments))
-            png = base64.b64decode(data["image_base64"])
-            _write_sandbox_file(target, png, arguments.get("overwrite", False))
-            return _tool_ok(
-                f"Saved {data['view'].upper()} view ({data['width']}x{data['height']}) "
-                f"to {user_path} ({len(png):,} bytes)"
-            )
-
-        if name == "get_3d_camera":
-            return _tool_ok(json.dumps(bridge.call("get_3d_camera")))
-
-        if name == "set_3d_camera":
-            keys = (
-                "position",
-                "direction",
-                "focal_point",
-                "view_up",
-                "fit",
-                "zoom",
-                "direction_atoms",
-                "plane_atoms",
-                "focal_atoms",
-                "parallel_projection",
-            )
-            cam_args = {k: arguments[k] for k in keys if arguments.get(k) is not None}
-            return _tool_ok(
-                "Camera set: " + json.dumps(bridge.call("set_3d_camera", cam_args))
-            )
-
-        if name == "measure_geometry":
-            data = bridge.call("measure_geometry", {"atoms": arguments.get("atoms")})
-            lines = []
-            for m in data["measurements"]:
-                label = "-".join(f"{s}{i}" for s, i in zip(m["symbols"], m["atoms"]))
-                unit = " A" if m["type"] == "distance" else " deg"
-                lines.append(f"{m['type']:<8} {label}: {m['value']:.4f}{unit}")
-            return _tool_ok("\n".join(lines))
-
-        if name == "compare_structures":
-            xyz_text = _text_arg(arguments.get("xyz_text", "")).strip()
-            user_path = _str_arg(arguments, "path")
-            if bool(xyz_text) == bool(user_path):
-                return _tool_err("Pass exactly one of 'xyz_text' or 'path'.")
-            if user_path:
-                xyz_text = _read_sandbox_text(bridge, user_path)
-            cmp_args: dict[str, Any] = {"xyz_text": xyz_text}
-            for key in (
-                "frame",
-                "align",
-                "heavy_atoms_only",
-                "overlay",
-                "overlay_color",
-                "current_color",
-            ):
-                if arguments.get(key) is not None:
-                    cmp_args[key] = arguments[key]
-            data = bridge.call("compare_structures", cmp_args)
-            lines = [
-                f"RMSD: {data['rmsd']:.4f} A over {data['atoms_used']} atoms "
-                f"({'aligned' if data['aligned'] else 'not aligned'})",
-                "Largest deviations:",
-            ]
-            lines += [
-                f"  {d['symbol']}{d['index']}: {d['deviation']:.4f} A"
-                for d in data["largest_deviations"]
-            ]
-            if data.get("overlay"):
-                lines.append(
-                    "Overlay drawn: stick style, carbons colored per structure "
-                    "(compare_structures with clear_overlay=true removes it and restores the view)."
-                )
-            return _tool_ok("\n".join(lines))
-
-        if name == "set_3d_style":
-            data = bridge.call("set_3d_style", {"style": arguments.get("style")})
-            return _tool_ok(
-                f"3D style: {data['style']} (was {data.get('previous') or 'unknown'})."
-            )
-
-        if name == "edit_bonds":
-            bond_args = {
-                k: arguments[k]
-                for k in ("add", "remove", "bond_type")
-                if arguments.get(k) is not None
-            }
-            data = bridge.call("edit_bonds", bond_args)
-            if not data.get("changed"):
-                return _tool_ok(
-                    "No change. Skipped: "
-                    + "; ".join(
-                        f"{sk['atoms'][0]}-{sk['atoms'][1]} ({sk['reason']})"
-                        for sk in data["skipped"]
-                    )
-                )
-            parts = []
-            if data["added"]:
-                parts.append(
-                    "Added: " + ", ".join(f"{i}-{j}" for i, j in data["added"])
-                )
-            if data["removed"]:
-                parts.append(
-                    "Removed: " + ", ".join(f"{i}-{j}" for i, j in data["removed"])
-                )
-            if data["skipped"]:
-                parts.append(
-                    "Skipped: "
-                    + "; ".join(
-                        f"{sk['atoms'][0]}-{sk['atoms'][1]} ({sk['reason']})"
-                        for sk in data["skipped"]
-                    )
-                )
-            parts.append(f"{data['num_bonds']} bonds now (undo step recorded).")
-            if not data.get("sanitized"):
-                parts.append(
-                    "Not sanitized: the result breaks normal valence rules, "
-                    "so SMILES-based tools may not work on it."
-                )
-            return _tool_ok("\n".join(parts))
-
-        if name == "request_read_folder":
-            folder = _str_arg(arguments, "path")
-            if not folder:
-                return _tool_err("'path' argument is required.")
-            # The user answers a dialog: allow minutes, not the default 10 s.
-            data = bridge.call(
-                "request_read_folder",
-                {"path": folder, "reason": _str_arg(arguments, "reason", "")},
-                timeout=APPROVAL_WAIT_SECONDS,
-            )
-            roots = ", ".join(data.get("read_roots", [])) or "(none)"
-            if data.get("already_readable"):
-                return _tool_ok(
-                    f"{folder} is already readable (inside the base directory "
-                    f"or an approved folder). Read-only folders: {roots}"
-                )
-            if data.get("declined"):
-                return _tool_err(
-                    f"The user declined read access to {folder}. Do not ask again "
-                    "for this folder; work inside the base directory instead."
-                )
-            return _tool_ok(f"Read-only access granted. Read-only folders: {roots}")
-
-        if name == "clear_overlay":
-            data = bridge.call("clear_overlay")
-            text = f"Overlay cleared ({data['removed']} actors removed)."
-            if data.get("restored_style"):
-                text += f" 3D style restored to {data['restored_style']}."
-            return _tool_ok(text)
-
-        # ------------------------------------------------------------------
-        # Molecule manipulation (direct RDKit access)
-        # ------------------------------------------------------------------
-
-        if name == "get_molecule_descriptors":
-            data = bridge.call("get_molecule_descriptors")
-            if not data["loaded"]:
-                return _tool_ok("No molecule is currently loaded in MoleditPy.")
-            lines = [
-                f"Canonical SMILES: {data['canonical_smiles']}",
-                f"Formula: {data['formula']}",
-                f"Molecular Weight: {data['molecular_weight']:.4f} g/mol",
-                f"Exact Mass: {data['exact_mass']:.4f}",
-                f"LogP (Crippen): {data['logp']:.4f}",
-                f"TPSA: {data['tpsa']:.4f}",
-                f"Formal Charge: {data['formal_charge']}",
-                f"H-Bond Donors: {data['num_h_donors']}",
-                f"H-Bond Acceptors: {data['num_h_acceptors']}",
-                f"Rotatable Bonds: {data['num_rotatable_bonds']}",
-                f"Rings: {data['num_rings']} ({data['num_aromatic_rings']} aromatic)",
-                f"Atoms: {data['num_atoms']} ({data['num_heavy_atoms']} heavy)",
-                f"Bonds: {data['num_bonds']}",
-            ]
-            return _tool_ok("\n".join(lines))
-
-        if name == "add_hydrogens":
-            result = bridge.call(
-                "add_hydrogens",
-                {"explicit_only": bool(arguments.get("explicit_only", False))},
-            )
-            return _tool_ok(
-                f"Hydrogens added. Molecule now has {result['num_atoms']} atom(s)."
-            )
-
-        if name == "remove_hydrogens":
-            result = bridge.call("remove_hydrogens")
-            return _tool_ok(
-                f"Hydrogens removed. Molecule now has {result['num_atoms']} atom(s)."
-            )
-
-        if name == "optimize_geometry":
-            result = bridge.call(
-                "optimize_geometry",
-                {
-                    "force_field": arguments.get("force_field", "mmff"),
-                    "max_iters": arguments.get("max_iters", 500),
-                },
-                timeout=60.0,
-            )
-            status = "converged" if result["converged"] else "did not fully converge"
-            return _tool_ok(
-                f"Geometry optimized with {result['force_field'].upper()} ({status})."
-            )
-
-        if name == "set_atom_charge":
-            if "atom_index" not in arguments:
-                return _tool_err("'atom_index' argument is required.")
-            if "charge" not in arguments:
-                return _tool_err("'charge' argument is required.")
-            result = bridge.call(
-                "set_atom_charge",
-                {"atom_index": arguments["atom_index"], "charge": arguments["charge"]},
-            )
-            return _tool_ok(
-                f"Atom {result['atom_index']} formal charge set to {result['charge']}."
-            )
-
-        if name == "delete_atoms":
-            atom_indices = arguments.get("atom_indices") or []
-            if not atom_indices:
-                return _tool_err("'atom_indices' argument is required.")
-            result = bridge.call("delete_atoms", {"atom_indices": atom_indices})
-            return _tool_ok(
-                f"Deleted atom(s) {result['deleted']}. "
-                f"{result['remaining_atoms']} atom(s) remain."
-            )
-
-        if name == "substructure_search":
-            smarts = _str_arg(arguments, "smarts")
-            if not smarts:
-                return _tool_err("'smarts' argument is required.")
-            data = bridge.call(
-                "substructure_search",
-                {
-                    "smarts": smarts,
-                    "unique_matches": bool(arguments.get("unique_matches", True)),
-                },
-            )
-            if not data["loaded"]:
-                return _tool_ok("No molecule is currently loaded in MoleditPy.")
-            if not data["matches"]:
-                return _tool_ok(f"No matches for SMARTS {smarts!r}.")
-            lines = [f"{data['num_matches']} match(es) for SMARTS {smarts!r}:"]
-            for i, match in enumerate(data["matches"]):
-                lines.append(f"  Match {i}: atom indices {match}")
-            return _tool_ok("\n".join(lines))
-
-        if name == "compute_partial_charges":
-            data = bridge.call(
-                "compute_partial_charges",
-                {"atom_indices": arguments.get("atom_indices") or []},
-            )
-            if not data["charges"]:
-                return _tool_ok("No molecule loaded or no matching atoms found.")
-            lines = ["Gasteiger partial charges:"]
-            for entry in data["charges"]:
-                charge = entry["charge"]
-                shown = (
-                    "n/a (no Gasteiger parameters)"
-                    if charge is None
-                    else f"{charge:+.4f}"
-                )
-                lines.append(f"  Atom {entry['index']} ({entry['symbol']}): {shown}")
-            return _tool_ok("\n".join(lines))
-
-        # "highlight_atoms" kept as a hidden alias for pre-1.4.0 clients.
-        if name in ("set_cpk_color_override", "highlight_atoms"):
-            atom_colors = arguments.get("atom_colors")
-            if not atom_colors:
-                return _tool_err("'atom_colors' argument is required.")
-            bridge.call("highlight_atoms", {"atom_colors": atom_colors})
-            return _tool_ok(
-                f"CPK color override set for {len(atom_colors)} atom(s); "
-                "persists across redraws until set_color_override with reset."
-            )
-
-        if name == "reset_cpk_color_override":
-            data = bridge.call(
-                "reset_cpk_color_override",
-                {"scope": arguments.get("scope", "all")},
-            )
-            return _tool_ok(
-                f"CPK color overrides cleared: {data['cleared_atoms']} atom(s), "
-                f"{data['cleared_bonds']} bond(s)."
-            )
-
-        if name == "clear_canvas":
-            bridge.call("clear_canvas")
-            return _tool_ok("Canvas cleared.")
-
-        if name == "get_app_info":
-            info = bridge.call("get_app_info")
-            text = (
-                f"Application: {info['app']}\n"
-                f"Version: {info['version']}\n"
-                f"MCP Plugin: {info['mcp_plugin_version']}"
-            )
-            doc = info.get("document") or {}
-            if doc:
-                text += (
-                    f"\nDocument: {doc.get('file_path') or '(not saved to a file)'}"
-                    + ("; unsaved changes" if doc.get("unsaved") else "")
-                    + (f"; view {doc['view'].upper()}" if doc.get("view") else "")
-                )
-            try:
-                text += (
-                    f"\nPlugin directory: {bridge.call('get_plugin_dir')['plugin_dir']}"
-                )
-            except Exception:  # pylint: disable=broad-except
-                text += "\nPlugin directory: (unavailable)"
-            try:
-                cfg = bridge.call("get_file_io_config")
-                roots = ", ".join(cfg.get("read_roots", [])) or "(none)"
-                text += (
-                    f"\nFile I/O base directory: {cfg.get('base_dir') or '(not configured)'}"
-                    f"\nFile I/O extensions: {', '.join(cfg.get('allowed_extensions', [])) or '(none)'}"
-                    f"\nRead-only folders: {roots}"
-                )
-            except Exception:  # pylint: disable=broad-except
-                text += f"\nFile I/O: (unavailable)"
-            stale = info.get("stale_qt_errors") or {}
-            count = stale.get("count", 0)
-            text += f"\nStale Qt object errors since start/reset: {count}"
-            if count:
-                text += " (consider reset_document; restart_app if they persist)"
-                for line in stale.get("recent", []):
-                    text += f"\n  {line}"
-            dialogs = info.get("dialogs") or []
-            text += f"\nOpen dialogs: {len(dialogs)}"
-            for d in dialogs:
-                flags = ", ".join(
-                    f
-                    for f, on in (("modal", d["modal"]), ("error", d["error_dialog"]))
-                    if on
-                )
-                text += (
-                    f"\n  - {d['title'] or '(untitled)'} [{d['kind']}"
-                    + (f"; {flags}" if flags else "")
-                    + "]"
-                    + (f": {d['text']}" if d.get("text") else "")
-                )
-            if info.get("recovery_snapshot"):
-                text += f"\nRecovery snapshot: {info['recovery_snapshot']}"
-            return _tool_ok(text)
-
-        if name == "close_dialogs":
-            title = _str_arg(arguments, "title", "")
-            result = bridge.call(
-                "close_dialogs",
-                {
-                    "title": title or None,
-                    "include_modeless": bool(arguments.get("include_modeless", False)),
-                },
-            )
-            closed, left = result["closed"], result["still_open"]
-            if not closed and not left:
-                return _tool_ok("No matching dialog was open.")
-            lines = [f"Closed {len(closed)} dialog(s) (rejected):"]
-            lines += [f"- {d['title'] or '(untitled)'} [{d['kind']}]" for d in closed]
-            if left:
-                lines.append(f"{len(left)} did not close:")
-                lines += [f"- {d['title'] or '(untitled)'} [{d['kind']}]" for d in left]
-            return _tool_ok("\n".join(lines))
-
-        if name == "reset_document":
-            result = bridge.call("reset_document", timeout=120.0)
-            lines = [
-                "Document reset: rebuilt from a project snapshot.",
-                f"Snapshot: {result['snapshot']}",
-            ]
-            if result.get("file_path"):
-                lines.append(f"File: {result['file_path']}")
-            lines.append(f"Unsaved changes kept: {bool(result.get('unsaved'))}")
-            if result.get("verified"):
-                lines.append("Verified: the reloaded document matches the snapshot.")
-            else:
-                lines.append(
-                    "Warning: the reloaded document differs from the snapshot in "
-                    + ", ".join(result.get("mismatch") or ["unknown parts"])
-                    + ". Check it with get_current_molecule."
-                )
-            if result.get("stale_errors_cleared"):
-                lines.append(
-                    f"Cleared {result['stale_errors_cleared']} stale-object error(s)."
-                )
-            if result.get("closed_error_dialogs"):
-                lines.append(
-                    f"Closed {result['closed_error_dialogs']} error dialog(s)."
-                )
-            lines.append("The undo history now starts here.")
-            return _tool_ok("\n".join(lines))
-
-        if name == "restart_app":
-            result = bridge.call("restart_app", timeout=60.0)
-            return _tool_ok(
-                "MoleditPy restart scheduled. The app closes in a moment and a "
-                f"new process opens the snapshot {result['snapshot']}; this MCP "
-                "server comes back once the old process has released its port. "
-                "Wait a few seconds, then call get_current_molecule to confirm. "
-                "If the app refused to close, it is still running unchanged."
-            )
-
-        if name == "run_python":
-            code = _text_arg(arguments.get("code", "")).strip()
-            if not code:
-                return _tool_err("'code' argument is required.")
-            mode = _run_python_mode(bridge)
-            if mode == "off":
-                return _tool_err(
-                    "run_python is switched off in MCP Server > Status & "
-                    "Settings. Only the user can enable it there; do not retry."
-                )
-            result = bridge.call(
-                "run_python",
-                {"code": code},
-                # "ask" waits for the person at the MoleditPy window.
-                timeout=APPROVAL_WAIT_SECONDS if mode == "ask" else 30.0,
-            )
-            parts: list[str] = []
-            if result.get("stdout"):
-                parts.append(f"stdout:\n{result['stdout']}")
-            if result.get("stderr"):
-                parts.append(f"stderr:\n{result['stderr']}")
-            res_repr = result.get("result", "None")
-            if res_repr != "None":
-                parts.append(f"result: {res_repr}")
-            return _tool_ok("\n".join(parts) or "(no output)")
-
-        if name == "load_molecule_by_name":
-            mol_name = _str_arg(arguments, "name")
-            if not mol_name:
-                return _tool_err("'name' argument is required.")
-            smiles = _fetch_smiles_by_name(mol_name)
-            bridge.call(
-                "load_smiles",
-                {"smiles": smiles, "clear": arguments.get("clear", True)},
-            )
-            return _tool_ok(f"Loaded {mol_name!r} from PubChem.\nSMILES: {smiles}")
-
-        if name == "push_undo_checkpoint":
-            bridge.call("push_undo_checkpoint")
-            return _tool_ok("Undo checkpoint pushed.")
-
-        if name == "enter_3d_mode":
-            bridge.call("enter_3d_mode")
-            return _tool_ok("Switched to 3D viewer mode.")
-
-        if name == "get_mapped_smiles":
-            data = bridge.call("get_mapped_smiles")
-            if not data["loaded"]:
-                return _tool_ok("No molecule is currently loaded in MoleditPy.")
-            legend = "\n".join(
-                f"  atom_index {a['index']}: {a['symbol']} (shown as :{a['map_num']})"
-                for a in data["atoms"]
-            )
-            return _tool_ok(
-                f"Mapped SMILES (atom map number = atom_index + 1):\n"
-                f"{data['mapped_smiles']}\n\n"
-                f"Atom legend:\n{legend}\n\n"
-                "Use the 0-based atom_index values with apply_reaction_smarts, "
-                "set_color_override, and get_atom_properties."
-            )
-
-        if name == "apply_reaction_smarts":
-            data = bridge.call(
-                "apply_reaction_smarts",
-                {
-                    "reaction_smarts": arguments.get("reaction_smarts", ""),
-                    "atom_index": arguments.get("atom_index"),
-                    "convert_to_3d": arguments.get("convert_to_3d", True),
-                },
-            )
-            conv_note = (
-                "2D->3D conversion triggered."
-                if data.get("converted_3d")
-                else "3D conversion skipped."
-            )
-            mapped_note = ""
-            if data.get("mapped_smiles"):
-                mapped_note = (
-                    f"\nWARNING: atom indices were reassigned — previous "
-                    f"atom_index values are no longer valid.\n"
-                    f"New mapped SMILES (map number = atom_index + 1):\n"
-                    f"{data['mapped_smiles']}"
-                )
-            return _tool_ok(
-                f"Transformation applied.\n"
-                f"Rule: {arguments.get('reaction_smarts')}\n"
-                f"New SMILES: {data['smiles']}\n"
-                f"({data['num_products']} candidate product(s); "
-                f"applied match #{data['selected_product']}) {conv_note}"
-                f"{mapped_note}"
-            )
-
-        if name == "exit_3d_mode":
-            bridge.call("exit_3d_mode")
-            return _tool_ok("Switched back to 2D editing mode.")
-
-        if name == "fit_2d_view":
-            bridge.call("fit_2d_view")
-            return _tool_ok("2D canvas fitted to molecule.")
-
-        if name == "reset_3d_camera":
-            bridge.call("reset_3d_camera")
-            return _tool_ok("3D camera reset.")
-
-        if name == "refresh_3d_view":
-            bridge.call("refresh_3d_view")
-            return _tool_ok("3D view refreshed.")
-
-        if name == "check_chemistry":
-            bridge.call("check_chemistry")
-            return _tool_ok("Chemistry validation complete.")
-
-        if name == "refresh_ui":
-            bridge.call("refresh_ui")
-            return _tool_ok("UI refreshed.")
-
-        # "highlight_bonds" kept as a hidden alias for pre-1.4.1 clients.
-        if name in ("set_bond_color_override", "highlight_bonds"):
-            bond_colors = arguments.get("bond_colors")
-            pair_colors = arguments.get("atom_pair_colors")
-            if not bond_colors and not pair_colors:
-                return _tool_err(
-                    "Provide 'bond_colors' (bond index → color) and/or "
-                    "'atom_pair_colors' ('i-j' atom pair → color)."
-                )
-            data = bridge.call(
-                "highlight_bonds",
-                {"bond_colors": bond_colors, "atom_pair_colors": pair_colors},
-            )
-            return _tool_ok(
-                f"Bond color override set for {data['bonds_colored']} bond(s); "
-                "persists across redraws until set_color_override with reset."
-            )
-
-        # ------------------------------------------------------------------
-        # Plugin authoring helpers (run in server thread — no Qt for fetch/read)
-        # ------------------------------------------------------------------
-
-        if name == "get_plugin_dev_manual":
-            manual = _fetch_plugin_dev_manual()
-            return _tool_ok(manual)
-
-        if name == "list_app_source_tree":
-            path = _str_arg(arguments, "path")
-            result = bridge.call("list_app_source_tree", {"path": path})
-            return _tool_ok(result["content"])
-
-        if name == "get_app_source":
-            path = _str_arg(arguments, "path")
-            if not path:
-                return _tool_err("'path' argument is required.")
-            result = bridge.call("get_app_source", {"path": path})
-            content = result["content"]
-            if result.get("type") != "directory":
-                content = _slice_lines(
-                    content, arguments.get("start_line"), arguments.get("end_line")
-                )
-            return _tool_ok(content)
-
-        if name in ("grep_files", "find_files"):
-            root = _str_arg(arguments, "root", "app_source")
-            sub_path = _str_arg(arguments, "path")
-            base, start, allowed_exts = _resolve_search_root(bridge, root, sub_path)
-            if name == "find_files":
-                return _tool_ok(
-                    run_find(
-                        start,
-                        base,
-                        name_glob=_str_arg(arguments, "pattern", "*"),
-                        max_results=arguments.get("max_results", 200),
-                        allowed_exts=allowed_exts,
-                    )
-                )
-            return _tool_ok(
-                run_grep(
-                    start,
-                    base,
-                    pattern=arguments.get("pattern", ""),
-                    name_glob=_str_arg(arguments, "glob", "*.py"),
-                    allowed_exts=allowed_exts,
-                    ignore_case=bool(arguments.get("ignore_case", False)),
-                    fixed_string=bool(arguments.get("fixed_string", False)),
-                    context=arguments.get("context", 0),
-                    max_matches=arguments.get("max_matches", 100),
-                )
-            )
-
-        if name == "get_plugin_dir":
-            result = bridge.call("get_plugin_dir")
-            return _tool_ok(
-                f"Plugin directory: {result['plugin_dir']}\n"
-                "Write new plugin files here, then call reload_plugins."
-            )
-
-        if name == "reload_plugins":
-            result = bridge.call("reload_plugins")
-            return _tool_ok(
-                f"Plugins reloaded. {result['plugin_count']} plugin(s) found."
-            )
-
-        if name == "list_available_plugins":
-            try:
-                with urllib.request.urlopen(_PLUGIN_REGISTRY_URL, timeout=15) as resp:
-                    entries = json.loads(resp.read().decode("utf-8"))
-            except Exception as exc:  # noqa: BLE001 — network errors vary widely
-                return _tool_err(f"Could not fetch the plugin registry: {exc}")
-            search = _str_arg(arguments, "search").lower()
-            lines = []
-            for entry in entries:
-                if not entry.get("visible", False):
-                    continue
-                pname = entry.get("name", "?")
-                desc = entry.get("description", "")
-                tags = ", ".join(entry.get("tags", []))
-                if search and search not in f"{pname} {desc} {tags}".lower():
-                    continue
-                lines.append(
-                    f"- {pname} (v{entry.get('version', '?')})"
-                    + (f" [{tags}]" if tags else "")
-                    + (f"\n    {desc}" if desc else "")
-                )
-            if not lines:
-                return _tool_ok(
-                    f"No plugins in the registry match {search!r}."
-                    if search
-                    else "The plugin registry returned no visible plugins."
-                )
-            header = f"{len(lines)} plugin(s) available in the official registry"
-            if search:
-                header += f" matching {search!r}"
-            return _tool_ok(
-                header
-                + ":\n"
-                + "\n".join(lines)
-                + "\n\nTo install one, call open_plugin_installer and let the "
-                "user pick it in the installer window."
-            )
-
-        if name == "open_plugin_installer":
-            data = bridge.call("open_plugin_installer")
-            if data["found"]:
-                return _tool_ok(
-                    "Plugin Installer window opened in MoleditPy. "
-                    "Ask the user to select and install the plugin there."
-                )
-            return _tool_err(
-                "The Plugin Installer plugin is not installed in this MoleditPy. "
-                "Manual install: download the plugin from the Plugin Explorer at "
-                "https://hiroyokoyama.github.io/moleditpy-plugins/explorer/ and "
-                "place it in the MoleditPy plugin directory (see get_app_info), "
-                "then call reload_plugins."
-            )
-
-        # ------------------------------------------------------------------
-        # File I/O tools (sandboxed; run in server thread — no Qt needed)
-        # ------------------------------------------------------------------
-
-        if name == "get_file_io_config":
-            cfg = bridge.call("get_file_io_config")
-            base_dir = cfg.get("base_dir") or "(not configured)"
-            exts = ", ".join(cfg.get("allowed_extensions", []))
-            roots = "\n".join(f"  {r}" for r in cfg.get("read_roots", [])) or "  (none)"
-            return _tool_ok(
-                f"Base directory: {base_dir}\nAllowed extensions: {exts or '(none)'}\n"
-                f"Read-only folders:\n{roots}"
-            )
-
-        if name == "set_file_io_config":
-            args_inner: dict[str, Any] = {}
-            if "base_dir" in arguments:
-                bd = _str_arg(arguments, "base_dir")
-                if not bd:
-                    # Path("") resolves to the process's working directory,
-                    # which would silently become the sandbox.
-                    return _tool_err("'base_dir' must be a non-empty directory path.")
-                refuse_network_path(bd)
-                p = Path(bd).expanduser().resolve()
-                if not p.is_dir():
-                    return _tool_err(
-                        f"{bd!r} does not exist or is not a directory. "
-                        "Create it first or provide an existing path."
-                    )
-                args_inner["base_dir"] = str(p)
-            if "allowed_extensions" in arguments:
-                args_inner["allowed_extensions"] = normalize_extensions(
-                    arguments["allowed_extensions"]
-                )
-            if not args_inner:
-                return _tool_err("Provide at least base_dir or allowed_extensions.")
-            # The user approves the change in a dialog: allow minutes.
-            outcome = bridge.call(
-                "set_file_io_config", args_inner, timeout=APPROVAL_WAIT_SECONDS
-            )
-            if isinstance(outcome, dict) and outcome.get("declined"):
-                return _tool_err(
-                    "The user declined the file I/O change; nothing was changed. "
-                    "Do not retry the same request."
-                )
-            parts = []
-            if "base_dir" in args_inner:
-                parts.append(f"Base directory: {args_inner['base_dir']}")
-            if "allowed_extensions" in args_inner:
-                parts.append(
-                    f"Allowed extensions: {', '.join(args_inner['allowed_extensions'])}"
-                )
-            return _tool_ok("File I/O config updated.\n" + "\n".join(parts))
-
-        if name == "write_text_file":
-            user_path = _str_arg(arguments, "path")
-            if not user_path:
-                return _tool_err("'path' argument is required.")
-            if "content" not in arguments or arguments["content"] is None:
-                return _tool_err("'content' argument is required.")
-            content = _text_arg(arguments["content"])
-            overwrite = bool(arguments.get("overwrite", False))
-            if len(content.encode("utf-8")) > _MAX_FILE_BYTES:
-                return _tool_err(
-                    f"Content exceeds the {_MAX_FILE_BYTES // 1024 // 1024} MB limit."
-                )
-            base_dir, allowed_exts = _get_sandbox(bridge)
-            target = _resolve_safe_path(user_path, base_dir)
-            _check_extension(target, allowed_exts)
-            _refuse_own_settings(target)
-            if target.exists() and not overwrite:
-                return _tool_err(
-                    f"{user_path!r} already exists. Pass overwrite=true to replace it."
-                )
-            _write_sandbox_file(target, content, overwrite)
-            size = target.stat().st_size
-            return _tool_ok(f"Written: {user_path} ({size:,} bytes)")
-
-        if name == "write_file_with_xyz_block":
-            user_path = _str_arg(arguments, "path")
-            if not user_path:
-                return _tool_err("'path' argument is required.")
-            overwrite = bool(arguments.get("overwrite", False))
-            base_dir, allowed_exts = _get_sandbox(bridge)
-            target = _resolve_safe_path(user_path, base_dir)
-            _check_extension(target, allowed_exts)
-            _refuse_own_settings(target)
-            if target.exists() and not overwrite:
-                return _tool_err(
-                    f"{user_path!r} already exists. Pass overwrite=true to replace it."
-                )
-
-            data = bridge.call("get_xyz_atoms")
-            if not data["has_data"]:
-                return _tool_err(
-                    "No 3D coordinates available. "
-                    "Use trigger_3d_conversion first, or load XYZ data via show_xyz_in_viewer."
-                )
-            block = format_xyz_block(
-                data["atoms"],
-                element_style=arguments.get("element_style", "symbol"),
-                atom_order=arguments.get("atom_order"),
-                precision=arguments.get("precision", 6),
-            )
-            n_atoms = (
-                len(arguments["atom_order"])
-                if arguments.get("atom_order") is not None
-                else len(data["atoms"])
-            )
-
-            parts = []
-            if bool(arguments.get("xyz_header", False)):
-                comment = arguments.get("comment", "")
-                if not isinstance(comment, str) or "\n" in comment or "\r" in comment:
-                    raise ValueError("'comment' must be a single line of text.")
-                parts.append(f"{n_atoms}\n{comment}\n")
-            header = _text_arg(arguments.get("header", ""))
-            if header:
-                parts.append(header if header.endswith("\n") else header + "\n")
-            parts.append(block + "\n")
-            footer = _text_arg(arguments.get("footer", ""))
-            if footer:
-                parts.append(footer if footer.endswith("\n") else footer + "\n")
-            content = "".join(parts)
-
-            if len(content.encode("utf-8")) > _MAX_FILE_BYTES:
-                return _tool_err(
-                    f"Content exceeds the {_MAX_FILE_BYTES // 1024 // 1024} MB limit."
-                )
-            _write_sandbox_file(target, content, overwrite)
-            size = target.stat().st_size
-            return _tool_ok(
-                f"Written: {user_path} ({size:,} bytes, {n_atoms} atom(s) in coordinate block)"
-            )
-
-        if name == "read_text_file":
-            user_path = _str_arg(arguments, "path")
-            if not user_path:
-                return _tool_err("'path' argument is required.")
-            target, allowed_exts = _resolve_read_path(bridge, user_path)
-            _check_extension(target, allowed_exts)
-            if not target.exists():
-                return _tool_err(f"{user_path!r} does not exist.")
-            if not target.is_file():
-                return _tool_err(f"{user_path!r} is not a file.")
-            size = target.stat().st_size
-            if size > _MAX_FILE_BYTES:
-                return _tool_err(
-                    f"File is {size:,} bytes, exceeding the "
-                    f"{_MAX_FILE_BYTES // 1024 // 1024} MB read limit."
-                )
-            return _tool_ok(
-                _slice_lines(
-                    target.read_text(encoding="utf-8"),
-                    arguments.get("start_line"),
-                    arguments.get("end_line"),
-                )
-            )
-
-        if name == "list_directory":
-            user_path = _str_arg(arguments, "path", ".")
-            target, _ = _resolve_read_path(bridge, user_path)
-            if not target.exists():
-                return _tool_err(f"{user_path!r} does not exist.")
-            if not target.is_dir():
-                return _tool_err(f"{user_path!r} is not a directory.")
-            entries = sorted(target.iterdir(), key=lambda p: (p.is_file(), p.name))
-            dirs = [e for e in entries if e.is_dir()]
-            files = [e for e in entries if e.is_file()]
-            lines = [f"Directory: {target}"]
-            if dirs:
-                lines.append("Subdirectories:")
-                for d in dirs:
-                    lines.append(f"  {d.name}/")
-            if files:
-                lines.append("Files:")
-                for f in files:
-                    try:
-                        fsize = f"{f.stat().st_size:,} bytes"
-                    except OSError:
-                        fsize = "size unavailable"
-                    lines.append(f"  {f.name}  ({fsize})")
-            if not dirs and not files:
-                lines.append("(empty)")
-            return _tool_ok("\n".join(lines))
-
-        if name == "delete_file":
-            user_path = _str_arg(arguments, "path")
-            confirm = arguments.get("confirm", False)
-            if not user_path:
-                return _tool_err("'path' argument is required.")
-            if not confirm:
-                return _tool_err(
-                    "Deletion is irreversible. Pass confirm=true to proceed."
-                )
-            base_dir, allowed_exts = _get_sandbox(bridge)
-            target = _resolve_safe_path(user_path, base_dir)
-            _check_extension(target, allowed_exts)
-            _refuse_own_settings(target)
-            if not target.exists():
-                return _tool_err(f"{user_path!r} does not exist.")
-            if not target.is_file():
-                return _tool_err(f"{user_path!r} is not a regular file.")
-            target.unlink()
-            return _tool_ok(f"Deleted: {user_path}")
-
+        handler = _TOOL_HANDLERS.get(name)
+        result = handler(bridge, name, arguments) if handler else None
+        if result is not None:
+            return result
         return _tool_err(f"Unknown tool: {name!r}")
 
     except TimeoutError:
@@ -4184,12 +4397,19 @@ def _scan_skill(skill_dir: Path) -> dict[str, Any] | None:
                 file_size = path.stat().st_size
             except (OSError, ValueError):
                 continue
-            if len(manifest) + 1 > _SKILL_MAX_FILES or total + file_size > _SKILL_MAX_BYTES:
-                logger.warning("Skipping skill %s: over the extension's size limits", name)
+            if (
+                len(manifest) + 1 > _SKILL_MAX_FILES
+                or total + file_size > _SKILL_MAX_BYTES
+            ):
+                logger.warning(
+                    "Skipping skill %s: over the extension's size limits", name
+                )
                 return None
             data = path.read_bytes()
             if total + len(data) > _SKILL_MAX_BYTES:
-                logger.warning("Skipping skill %s: over the extension's size limits", name)
+                logger.warning(
+                    "Skipping skill %s: over the extension's size limits", name
+                )
                 return None
             rel_parts = path.relative_to(skill_dir).parts
             uri = f"{_SKILL_SCHEME}{name}/{'/'.join(rel_parts)}"

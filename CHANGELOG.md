@@ -6,6 +6,13 @@ are those of the GitHub releases.
 Bugs that produced wrong results without any visible error are marked
 **Wrong results**, with the versions they affected and what to redo.
 
+## 3.0.2 — 2026-12-19
+
+- **Tool dispatch (`server.py`)**: the 1,000-line `if name == ...` chain in
+  `dispatch_tool` is now one handler function per tool, looked up in a
+  table. Each tool behaves exactly as before; argument checks, timeouts and
+  error reporting stay in `dispatch_tool`.
+
 ## 3.0.1 — 2026-12-13
 
 - **File writes on non-hardlink filesystems & sandboxes (`server.py`)**: `_write_sandbox_file` now falls back to exclusive creation (`open(..., "xb")`) when `os.link` fails with `PermissionError`/`OSError` (FAT32/exFAT, SMB/OneDrive, Windows sandboxes), while still refusing concurrent overwrites (`FileExistsError`).

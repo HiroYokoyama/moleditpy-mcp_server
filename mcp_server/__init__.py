@@ -28,7 +28,7 @@ from typing import Any
 from .settings import SettingsContext
 
 PLUGIN_NAME = "MCP Server"
-PLUGIN_VERSION = "3.0.1"
+PLUGIN_VERSION = "3.0.2"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Expose MoleditPy via Model Context Protocol (MCP) "
