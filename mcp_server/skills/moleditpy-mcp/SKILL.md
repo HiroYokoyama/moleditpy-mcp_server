@@ -16,7 +16,7 @@ description: >
 # Driving MoleditPy via MCP
 
 MoleditPy exposes its editor over a local MCP HTTP server (default port
-`7891`, started from **Plugins → MCP Server** inside the app). All tool
+`7891`, started from **Plugin → MCP Server** inside the app). All tool
 calls run on the app's Qt main thread and act on the molecule the user
 currently sees.
 
@@ -139,7 +139,7 @@ when the user asked to replace.
 
 ## Recipe: write a MoleditPy plugin
 
-1. `get_plugin_dev_manual` for the V4 API contract.
+1. `get_plugin_dev_manual` for the V5 API contract.
 2. `get_app_source` on `plugins/plugin_interface.py` for exact
    `PluginContext` signatures — do not invent API from memory. When you
    need a method or signal the manual doesn't cover, `grep_files` the

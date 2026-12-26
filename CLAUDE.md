@@ -103,7 +103,7 @@ non-string -> error) rather than `arguments.get(k, "").strip()`.
 
 1. Add a handler function `_my_tool(ctx, args)` in `bridge.py` and a branch for it in the `execute_operation()` if-chain.
 2. Add the tool definition (name, description, input schema) to the `_TOOLS` list in `server.py`.
-3. Add a dispatch branch in `dispatch_tool()` in `server.py` that calls `bridge.call("my_tool", ...)` and formats the result via `_tool_ok`/`_tool_err`.
+3. In `server.py`, add a `_tool_my_tool(bridge, name, arguments)` handler that calls `bridge.call("my_tool", ...)` and formats the result via `_tool_ok`/`_tool_err`, and register it in the `_TOOL_HANDLERS` table that `dispatch_tool()` looks up.
 4. Add tests in `tests/test_bridge.py` (operation) and `tests/test_server.py` (schema + dispatch).
 5. Multi-line string arguments should also accept a JSON array of lines — pass them through `_text_arg()` in `server.py`.
 6. Add the tool name to the right annotation set (`_READ_ONLY_TOOLS`,

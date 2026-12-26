@@ -48,7 +48,7 @@ Example prompt: *"Generate an ORCA input for B3LYP/def2-TZVP geometry optimizati
 
 The AI can read the MoleditPy source and write new plugins for you:
 
-1. `get_plugin_dev_manual` — fetch the full Plugin Development Manual V4 from the web
+1. `get_plugin_dev_manual` — fetch the full Plugin Development Manual V5 from the web
 2. `find_files` / `grep_files` with `root: app_source` — locate files and definitions in the installed moleditpy package
 3. `get_app_source` — read any source file (e.g. `plugins/plugin_interface.py`) to understand the exact API
 4. `write_text_file` (pointed at the plugin directory) — write the plugin code
@@ -71,14 +71,14 @@ Example prompt: *"Write a MoleditPy plugin that adds a menu item to export the c
    | Windows | `C:\Users\<You>\.moleditpy\plugins\mcp_server\` |
    | Linux / macOS | `~/.moleditpy/plugins/mcp_server/` |
 
-2. **Restart MoleditPy** (or choose **Plugins → Reload All Plugins**).
+2. **Restart MoleditPy** (or choose **Plugin → Plugin Manager... → Reload Plugins**).
 
-3. Choose **Plugins → MCP Server → Status & Settings…** to start the server.
+3. Choose **Plugin → MCP Server → Status & Settings…** to start the server.
 
-4. **Connect your MCP client.** For Claude Code, one command registers the server for all your projects:
+4. **Connect your MCP client.** Every request needs the server's bearer token. Open **Plugin → MCP Server → Status & Settings…**, tab **Client configuration**: the snippets shown there already contain your token. In the examples below, replace `<TOKEN>` with it, and keep it private. For Claude Code, one command registers the server for all your projects:
 
    ```bash
-   claude mcp add --transport http -s user moleditpy http://127.0.0.1:7891/mcp
+   claude mcp add --transport http -s user moleditpy http://127.0.0.1:7891/mcp --header "Authorization: Bearer <TOKEN>"
    ```
 
    Or register it for one project only by putting a `.mcp.json` in that project folder, then run `claude` there once and approve the server when prompted:
@@ -86,7 +86,11 @@ Example prompt: *"Write a MoleditPy plugin that adds a menu item to export the c
    ```json
    {
      "mcpServers": {
-       "moleditpy": { "type": "http", "url": "http://127.0.0.1:7891/mcp" }
+       "moleditpy": {
+         "type": "http",
+         "url": "http://127.0.0.1:7891/mcp",
+         "headers": { "Authorization": "Bearer <TOKEN>" }
+       }
      }
    }
    ```
@@ -99,7 +103,7 @@ Example prompt: *"Write a MoleditPy plugin that adds a menu item to export the c
 
 ### Starting the server
 
-Open **Plugins → MCP Server → Status & Settings…**, set the port (default **7891**), and click **Start Server**.
+Open **Plugin → MCP Server → Status & Settings…**, set the port (default **7891**), and click **Start Server**.
 
 The dialog shows the live server URL and a ready-to-paste configuration snippet.
 
@@ -130,7 +134,8 @@ Add the following to `claude_desktop_config.json` (replace the port if you chang
   "mcpServers": {
     "moleditpy": {
       "type": "streamable-http",
-      "url": "http://127.0.0.1:7891/mcp"
+      "url": "http://127.0.0.1:7891/mcp",
+      "headers": { "Authorization": "Bearer <TOKEN>" }
     }
   }
 }
@@ -140,14 +145,15 @@ Restart Claude Desktop. MoleditPy now appears as a connected tool server.
 
 ### Claude Code (CLI)
 
-Quickest: `claude mcp add --transport http -s user moleditpy http://127.0.0.1:7891/mcp` (all projects), or `-s project` to write a `.mcp.json` in the current folder. Equivalent configuration:
+Quickest: `claude mcp add --transport http -s user moleditpy http://127.0.0.1:7891/mcp --header "Authorization: Bearer <TOKEN>"` (all projects). `-s project` writes a `.mcp.json` in the current folder instead; that file then holds the token, so do not commit it. Equivalent configuration:
 
 ```json
 {
   "mcpServers": {
     "moleditpy": {
       "type": "http",
-      "url": "http://127.0.0.1:7891/mcp"
+      "url": "http://127.0.0.1:7891/mcp",
+      "headers": { "Authorization": "Bearer <TOKEN>" }
     }
   }
 }
@@ -163,7 +169,8 @@ Add to `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (project):
 {
   "mcpServers": {
     "moleditpy": {
-      "url": "http://127.0.0.1:7891/mcp"
+      "url": "http://127.0.0.1:7891/mcp",
+      "headers": { "Authorization": "Bearer <TOKEN>" }
     }
   }
 }
@@ -177,7 +184,8 @@ Add to `~/.codeium/windsurf/mcp_config.json` (Windows: `%USERPROFILE%\.codeium\w
 {
   "mcpServers": {
     "moleditpy": {
-      "serverUrl": "http://127.0.0.1:7891/mcp"
+      "serverUrl": "http://127.0.0.1:7891/mcp",
+      "headers": { "Authorization": "Bearer <TOKEN>" }
     }
   }
 }
@@ -191,7 +199,8 @@ Add to `~/.config/zed/settings.json` (macOS: `Zed → Settings…`):
 {
   "context_servers": {
     "moleditpy": {
-      "url": "http://127.0.0.1:7891/mcp"
+      "url": "http://127.0.0.1:7891/mcp",
+      "headers": { "Authorization": "Bearer <TOKEN>" }
     }
   }
 }
@@ -206,7 +215,8 @@ Add to `.vscode/mcp.json` in your workspace (VS Code 1.101+):
   "servers": {
     "moleditpy": {
       "type": "http",
-      "url": "http://127.0.0.1:7891/mcp"
+      "url": "http://127.0.0.1:7891/mcp",
+      "headers": { "Authorization": "Bearer <TOKEN>" }
     }
   }
 }
@@ -219,6 +229,7 @@ Add to `~/.codex/config.toml` (global) or `.codex/config.toml` (project):
 ```toml
 [mcp_servers.moleditpy]
 url = "http://127.0.0.1:7891/mcp"
+http_headers = { Authorization = "Bearer <TOKEN>" }
 ```
 
 ### Google Antigravity
@@ -229,7 +240,8 @@ Add to `~/.gemini/antigravity/mcp_config.json` (Windows: `%USERPROFILE%\.gemini\
 {
   "mcpServers": {
     "moleditpy": {
-      "serverUrl": "http://127.0.0.1:7891/mcp"
+      "serverUrl": "http://127.0.0.1:7891/mcp",
+      "headers": { "Authorization": "Bearer <TOKEN>" }
     }
   }
 }
@@ -241,6 +253,7 @@ You can call the server from any HTTP client. Example — list available tools:
 
 ```bash
 curl -s -X POST http://127.0.0.1:7891/mcp \
+  -H "Authorization: Bearer <TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | python -m json.tool
 ```
@@ -249,11 +262,12 @@ Call a tool:
 
 ```bash
 curl -s -X POST http://127.0.0.1:7891/mcp \
+  -H "Authorization: Bearer <TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_current_molecule","arguments":{}}}' | python -m json.tool
 ```
 
-Health check:
+Health check (no token needed):
 
 ```bash
 curl http://127.0.0.1:7891/health
@@ -273,11 +287,13 @@ mcp-gui-tester                    # defaults to http://127.0.0.1:7891/mcp
 mcp-gui-tester --url http://localhost:9000/mcp
 ```
 
+Before connecting to MoleditPy, enter `{"Authorization": "Bearer <TOKEN>"}` in the tester's **Headers** field.
+
 Host, port, endpoint path, and the **protocol era** (auto-detect / 2026-07-28 / legacy handshake) are editable in the GUI, so it can be pointed at other MCP HTTP servers too. It also shows each tool's behaviour annotations (read-only / destructive / network), asks for confirmation before calling a destructive tool, and has a **Server** tab with the negotiated version, capabilities, and the server's usage instructions. See [`mcp_gui_tester/README.md`](mcp_gui_tester/README.md) for details.
 
 ### Auto-start
 
-To start the server automatically every time MoleditPy launches, open **Plugins → MCP Server → Status & Settings** and check **Auto-start server on launch**.
+To start the server automatically every time MoleditPy launches, open **Plugin → MCP Server → Status & Settings** and check **Auto-start server on launch**.
 
 ### Where MCP settings are saved
 
@@ -381,7 +397,7 @@ The file is also inside the installed plugin folder (`~/.moleditpy/plugins/mcp_s
 
 | Tool | Description |
 |------|-------------|
-| `get_plugin_dev_manual` | Fetch the Plugin Development Manual V4 from the web |
+| `get_plugin_dev_manual` | Fetch the Plugin Development Manual V5 from the web |
 | `get_app_source` | Read a source file (optionally a `start_line`–`end_line` slice) or list a directory within the package |
 | `grep_files` | Regex search across the app source, the plugin directory, or the file sandbox — returns `path:line: text`, with `glob`, `ignore_case`, `fixed_string`, and `context` options |
 | `find_files` | List files matching a name glob in any of those trees |
@@ -421,7 +437,7 @@ stdout, stderr, and the value of `result` are returned to the AI. There are no e
 
 #### Security model
 
-All file operations are restricted to a **base directory** you configure. Set it in **Plugins → MCP Server → Status & Settings** (File access tab → Read/write folder), or let the LLM request it via `set_file_io_config`:
+All file operations are restricted to a **base directory** you configure. Set it in **Plugin → MCP Server → Status & Settings** (File access tab → Read/write folder), or let the LLM request it via `set_file_io_config`:
 
 ```
 Set the file I/O base directory to /home/you/dft_jobs
